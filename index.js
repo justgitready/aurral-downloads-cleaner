@@ -13,6 +13,7 @@ import {
   undoReplace,
 } from "./lib/place.js";
 import { files as indexed, inside, refresh } from "./lib/scan.js";
+import { scopeOf } from "./lib/scope.js";
 
 const PLUGIN_ID = "downloads-cleaner";
 const STATE_FILE = "state.json";
@@ -209,7 +210,10 @@ async function scanChanged(api, albumIds) {
   return [...new Set(jobs)];
 }
 
-async function run({ settings, api: access, dataFolder, libraryFolder }) {
+// One run: from the schedule over every track, or from a menu over `scope`'s.
+// Answers what it did, for the menu's message.
+async function run({ settings, api: access, dataFolder, libraryFolder }, scope = null) {
+  const result = { matched: 0, missing: 0, upgrade: 0, taken: 0, complete: true, dryRun: false };
   const api = aurral(access);
   const appSettings = await api.settings();
   const { root } = await folderOf(api, settings, appSettings, { writable: settings.clean === true });
@@ -225,20 +229,25 @@ async function run({ settings, api: access, dataFolder, libraryFolder }) {
   }
   if (state.placed.length) await confirm(context, { upgradesFinal: true });
 
-  await refresh(dataFolder, root, INDEX_BUDGET_MS);
+  result.complete = (await refresh(dataFolder, root, INDEX_BUDGET_MS)).complete;
   const files = await indexed(dataFolder, root);
   const picks = plan(
-    await api.jobs(),
+    (await api.jobs()).filter((job) => !scope || scope.matches(job)),
     files,
     profile,
     new Set(state.placed.map((entry) => entry.jobId)),
   );
-  if (!picks.length) return;
+  result.matched = picks.length;
+  if (!picks.length) return result;
   if (settings.dryRun === true) {
-    for (const pick of picks)
+    result.dryRun = true;
+    for (const pick of picks) {
+      result[pick.kind] += 1;
       console.log(`Dry run: would use ${pick.source} for ${pick.kind} track ${describe(pick.job)}`);
-    return;
+    }
+    return result;
   }
+  const mine = new Set();
 
   const pause = settings.keepDownloading !== true && !(await api.worker()).paused;
   if (pause) {
@@ -292,6 +301,8 @@ async function run({ settings, api: access, dataFolder, libraryFolder }) {
       console.log(`Put ${pick.source} in the Library for ${pick.kind} track ${entry.track}`);
       state.placed.push(entry);
       await writeState(dataFolder, state);
+      mine.add(job.id);
+      result[pick.kind] += 1;
       if (pick.kind === "upgrade") changed.push(albums.get(job.id) ?? null);
     }
     // Aurral reads the new files' quality, and moves an upgraded track to its new file.
@@ -322,9 +333,62 @@ async function run({ settings, api: access, dataFolder, libraryFolder }) {
     await sleep(5000);
     await confirm(context);
   }
+  const waiting = new Set(state.placed.map((entry) => entry.jobId));
+  const jobs = new Map((await api.jobs()).map((job) => [job.id, job]));
+  for (const jobId of mine)
+    if (!waiting.has(jobId) && jobs.get(jobId)?.status === "done") result.taken += 1;
+  return result;
 }
 
-let running = null;
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+function report(scope, result) {
+  const where = scope ? `of ${scope.name}` : "in your Library";
+  const reading = result.complete ? "" : " The plugin is still reading slskd's downloads folder, so the next run may find more.";
+  if (!result.matched)
+    return `Nothing in slskd's downloads folder fills a missing or cutoff-unmet track ${where}.${reading}`;
+  const what = [
+    result.missing && `${plural(result.missing, "missing track")}`,
+    result.upgrade && `${plural(result.upgrade, "cutoff-unmet track")}`,
+  ].filter(Boolean).join(" and ");
+  if (result.dryRun) return `Dry run: files in slskd's downloads folder would fill ${what} ${where}. See the plugin's log for which.${reading}`;
+  if (!what) return `Files in slskd's downloads folder match ${plural(result.matched, "track")} ${where}, but they changed before the plugin could use them. Try again.`;
+  const placed = result.missing + result.upgrade;
+  return `Put files from slskd's downloads folder in the Library for ${what} ${where}. Aurral has taken ${result.taken} of ${placed}${result.taken < placed ? "; the plugin checks the rest on its next runs" : ""}.${reading}`;
+}
+
+// Runs one at a time. A scheduled run skips while another run is going; a
+// menu run waits for it, since a menu run has 30 minutes.
+let current = null;
+async function exclusive(task) {
+  while (current) await current.catch(() => {});
+  current = task();
+  try {
+    return await current;
+  } finally {
+    current = null;
+  }
+}
+
+// A run from a menu: over the album, artist, or tracks it was chosen on, or
+// with `all`, over every track, as the schedule does.
+const fromMenu =
+  (target, { all = false } = {}) =>
+  async (input) => {
+    const scope = all ? null : scopeOf(target, input);
+    const message = report(scope, await exclusive(() => run(input, scope)));
+    console.log(message);
+    return { message };
+  };
+
+// The albums that the planned files fill, for Test's message.
+function albumsNamed(picks) {
+  const names = [
+    ...new Set(picks.map(({ job }) => `${job.artistName} - ${job.albumName || job.trackName}`)),
+  ];
+  const shown = names.slice(0, 5).join("; ");
+  return names.length > 5 ? `${shown}; and ${names.length - 5} more` : shown;
+}
 
 export default {
   async test({ settings, api: access, dataFolder }) {
@@ -338,14 +402,20 @@ export default {
     const picks = plan(await api.jobs(), files, profile, new Set());
     const count = (kind) => picks.filter((pick) => pick.kind === kind).length;
     return {
-      message: `Found ${Object.keys(files).length} audio files in ${root}${found ? ", the folder slskd reports, now saved above" : ""}${complete ? "" : " so far"}. They fill ${count("missing")} missing and ${count("upgrade")} cutoff-unmet tracks.`,
+      message: `Found ${Object.keys(files).length} audio files in ${root}${found ? ", the folder slskd reports, now saved above" : ""}${complete ? "" : " so far"}. They fill ${count("missing")} missing and ${count("upgrade")} cutoff-unmet tracks${picks.length ? ` of ${albumsNamed(picks)}` : ""}. Once the plugin is on, it fills them every hour. To fill them now, choose Fill all from slskd downloads in any Library album or artist menu, or Fill from slskd downloads for just that album, artist, or track.`,
     };
   },
 
   async scheduled(input) {
-    running ??= run(input).finally(() => {
-      running = null;
-    });
-    return running;
+    if (current) return;
+    await exclusive(() => run(input));
+  },
+
+  actions: {
+    "fill-album": fromMenu("album"),
+    "fill-artist": fromMenu("artist"),
+    "fill-tracks": fromMenu("track"),
+    "fill-all-album": fromMenu("album", { all: true }),
+    "fill-all-artist": fromMenu("artist", { all: true }),
   },
 };

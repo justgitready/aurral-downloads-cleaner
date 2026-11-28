@@ -17,19 +17,32 @@ The plugin downloads nothing. It matches the files in the folder against Aurral'
 Needs an Aurral with plugins, currently nightly.
 
 1. In **Settings > Plugins**, paste `https://github.com/justgitready/aurral-downloads-cleaner` under **Install from a link**.
-2. Open **Downloads Cleaner**. Leave **slskd downloads folder** empty: the plugin asks slskd where it saves finished downloads, the way Aurral does, and turns that into a path Aurral sees with your slskd mappings in **Settings > Downloads > Remote path mappings**. It fills the field in on **Test** or its first run, and you can change it there. Empty the field to have it look again. Aurral needs to read the folder, and to write to it for **Delete used files and duplicates**.
+2. Open **Downloads Cleaner**. Leave **slskd downloads folder (found automatically)** empty: the plugin asks slskd where it saves finished downloads, the way Aurral does, and turns that into a path Aurral sees with your slskd mappings in **Settings > Downloads > Remote path mappings**. It fills the field in on **Test** or its first run, and you can change it there. Empty the field to have it look again. Aurral needs to read the folder, and to write to it for **Delete used files and duplicates**.
    - If Test can't find the folder, or you want another one, enter it as Aurral sees it. In Docker, that's the path inside Aurral's container, like `/downloads/slskd`.
    - slskd only reports its folder to an API key with the administrator role, the same as Aurral's own storage check needs.
    - Mappings set with Aurral's `PATH_MAPPINGS` environment variable aren't visible to the plugin. Add them in **Remote path mappings**, or enter the folder.
 3. Leave **API access** on. The plugin reads Aurral's missing and cutoff-unmet tracks, pauses downloads, and starts Library scans through Aurral's API.
-4. Select **Test**. It fills in the folder if the field is empty, and shows the folder it uses, how many audio files are in it, and how many tracks they can fill.
-5. Turn the plugin on.
+4. Select **Test**. It fills in the folder if the field is empty, and shows the folder it uses, how many audio files are in it, and which albums' tracks they can fill.
+5. Turn the plugin on. It then runs every hour, or whenever you start it from a menu. See [Run it now](#run-it-now).
 
 ## Use
 
-The plugin runs every hour. A big folder takes a few runs to read: the plugin reads each file's tags once and keeps what it learns in its data folder.
+The plugin runs every hour once it's on. You can also start it yourself.
 
-Each run it:
+### Run it now
+
+Admins see these in the menus of Library albums, artists, and tracks:
+
+- **Fill all from slskd downloads**, in any album or artist menu, runs the plugin over every missing and cutoff-unmet track, as the hourly run does, without waiting for it.
+- **Fill from slskd downloads** covers only the album, artist, or tracks you chose it on, for filling the gaps you're looking at.
+
+Both search the whole slskd downloads folder, wherever slskd saved the files. They run in the background, and Aurral shows what they did when they finish, like "Put files from slskd's downloads folder in the Library for 2 missing tracks of Artist A - Album X." **Test** names the albums the folder can fill, so you know where it's worth running. A run started while another is going waits for it.
+
+### What a run does
+
+A big folder takes a few runs to read: the plugin reads each file's tags once and keeps what it learns in its data folder.
+
+Each run, it:
 
 1. Matches the folder's files to Aurral's tracks by title and artist, or MusicBrainz recording, on the same album and within 10 seconds of the track's length. Files without tags are matched by their names, like `Artist - Album (2020)/01 - Song.flac`.
    - **Missing**: Library tracks that failed to download or are still waiting.

@@ -3,7 +3,7 @@
   "name": "Downloads Cleaner",
   "version": "0.1.2",
   "api": 1,
-  "description": "Fills missing and cutoff-unmet tracks from the files already in slskd's downloads folder, so Aurral doesn't download them again, and can then delete the used files and their duplicates.",
+  "description": "Fills missing and cutoff-unmet tracks from the files already in slskd's downloads folder, so Aurral doesn't download them again. Runs every hour, or from an album, artist, or track menu.",
   "repository": "https://github.com/justgitready/aurral-downloads-cleaner",
   "uses": [
     "Your slskd downloads folder's files",
@@ -14,9 +14,9 @@
   "settings": [
     {
       "key": "folder",
-      "label": "slskd downloads folder",
+      "label": "slskd downloads folder (found automatically)",
       "type": "text",
-      "help": "Leave empty and select Test: the plugin fills in the folder slskd reports to Aurral, through your slskd remote path mappings. You can change it, or enter another folder as Aurral sees it, like /downloads/slskd. Empty it to look again."
+      "help": "Leave empty. Test, or the first run, fills in the folder slskd reports to Aurral. Change it only to use another folder, as Aurral sees it, like /downloads/slskd. Empty it to look again."
     },
     {
       "key": "clean",
@@ -38,7 +38,43 @@
     }
   ],
   "test": true,
-  "actions": [],
+  "actions": [
+    {
+      "id": "fill-all-album",
+      "label": "Fill all from slskd downloads",
+      "target": "album",
+      "admin": true,
+      "background": true
+    },
+    {
+      "id": "fill-all-artist",
+      "label": "Fill all from slskd downloads",
+      "target": "artist",
+      "admin": true,
+      "background": true
+    },
+    {
+      "id": "fill-album",
+      "label": "Fill from slskd downloads",
+      "target": "album",
+      "admin": true,
+      "background": true
+    },
+    {
+      "id": "fill-artist",
+      "label": "Fill from slskd downloads",
+      "target": "artist",
+      "admin": true,
+      "background": true
+    },
+    {
+      "id": "fill-tracks",
+      "label": "Fill from slskd downloads",
+      "target": "track",
+      "admin": true,
+      "background": true
+    }
+  ],
   "events": [],
   "downloadSource": null,
   "importList": null,
