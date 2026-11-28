@@ -358,8 +358,11 @@ async function runSteps(
   // serves the whole run: checking the files earlier runs placed, and the plan.
   const allJobs = api.jobs();
   allJobs.catch(() => {});
-  result.complete = (await refresh(dataFolder, root, INDEX_BUDGET_MS)).complete;
-  mark("folder");
+  const folder = await refresh(dataFolder, root, INDEX_BUDGET_MS);
+  result.complete = folder.complete;
+  mark(
+    `folder: ${Object.keys(folder.files).length} files, ${folder.read} read${folder.complete ? "" : ", more next run"}`,
+  );
   const jobList = await allJobs;
   const byId = new Map(jobList.map((job) => [job.id, job]));
   if (state.placed.length) await confirm(context, { upgradesFinal: true, jobs: byId });
