@@ -2,9 +2,9 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { aurral, usage } from "./lib/aurral.js";
-import { clean, sweep } from "./lib/clean.js";
+import { clean, dropRedundant, sweep } from "./lib/clean.js";
 import { findSlskdFolder } from "./lib/folder.js";
-import { candidates, lookupOf, profileOf } from "./lib/match.js";
+import { candidates, lookupOf, profileOf, rank } from "./lib/match.js";
 import {
   backupOf,
   dropBackup,
@@ -395,6 +395,49 @@ async function tidy(context, jobList = null) {
   await writeState(dataFolder, state);
 }
 
+// The files in the folder that are a Library track Aurral already has at the
+// same quality or better, so they fill nothing and can go. Only confident
+// matches count: tagged, on the same album, within 10 seconds of the track's
+// length, and with both qualities known and ranked in the profile. A file that
+// is also the track of a job not done yet, like a missing track, one Aurral
+// is downloading or holding for review, or one the plugin is using, stays.
+function redundantFiles({ profile }, jobList, files, exclude) {
+  const lookup = lookupOf(files);
+  const ranked = (tier) => Boolean(tier) && profile.order.includes(tier);
+  const open = new Set();
+  for (const job of jobList)
+    if (job.status !== "done" && job.status !== "cancelled")
+      for (const { relative } of candidates(lookup, job, null)) open.add(relative);
+  const doomed = new Map();
+  for (const job of jobList) {
+    if (job.status !== "done" || !isLibraryJob(job) || !job.qualityOwned) continue;
+    if (!ranked(job.qualityTier) || !job.durationMs) continue;
+    for (const { relative, file } of candidates(lookup, job, null)) {
+      if (doomed.has(relative) || open.has(relative) || exclude.has(relative)) continue;
+      if (!file.tagged || !file.album || !file.durationMs || !ranked(file.tier)) continue;
+      if (rank(profile, file.tier) < rank(profile, job.qualityTier)) continue;
+      const same = file.tier === job.qualityTier;
+      doomed.set(relative, {
+        relative,
+        why: `the Library has ${describe(job)} on ${job.albumName} as ${job.qualityTier}, ${same ? "the same quality" : `better than this ${file.tier}`}`,
+      });
+    }
+  }
+  return [...doomed.values()];
+}
+
+async function dropOwned(context, jobList, exclude = new Set()) {
+  const { settings, state, dataFolder, root } = context;
+  if (settings.deleteOwned !== true) return;
+  for (const entry of state.placed) exclude.add(entry.source);
+  const files = await indexed(dataFolder, root);
+  const doomed = redundantFiles(context, jobList, files, exclude);
+  if (!doomed.length) return;
+  const dropped = await dropRedundant({ root, dataFolder, doomed, dryRun: settings.dryRun === true });
+  if (settings.dryRun === true)
+    console.log(`Dry run: would delete ${plural(dropped, "file")} the Library already has at the same quality or better`);
+}
+
 async function sweepFolders({ settings, root }, timeLeft) {
   if (settings.clean !== true) return;
   const { removed, complete } = await sweep(root, Math.min(SWEEP_MS, timeLeft - 10_000), {
@@ -496,7 +539,7 @@ async function runSteps(
   };
   const api = aurral(access);
   const appSettings = await api.settings();
-  const { root } = await folderOf(api, settings, appSettings, { writable: settings.clean === true });
+  const { root } = await folderOf(api, settings, appSettings, { writable: settings.clean === true || settings.deleteOwned === true });
   const state = await readState(dataFolder);
   const profile = profileOf(appSettings);
   const context = { api, state, settings, dataFolder, root, profile };
@@ -545,7 +588,9 @@ async function runSteps(
   );
   result.matched = picks.length;
   mark("plan");
+  const using = new Set(picks.map((pick) => pick.source));
   if (!picks.length) {
+    await dropOwned(context, jobList, using);
     await sweepFolders(context, left());
     return result;
   }
@@ -555,6 +600,7 @@ async function runSteps(
       result[pick.kind] += 1;
       console.log(`Dry run: would use ${pick.source} for ${pick.kind} track ${describe(pick.job)}`);
     }
+    await dropOwned(context, jobList, using);
     return result;
   }
   const mine = new Set();
@@ -677,6 +723,7 @@ async function runSteps(
   }
   if (waitMs) mark("waiting for Aurral");
   await tidy(context);
+  await dropOwned(context, jobList, using);
   await sweepFolders(context, left());
   const waiting = new Set(state.placed.map((entry) => entry.jobId));
   const jobs = mine.size ? await jobsOf(api, mine) : new Map();
@@ -734,7 +781,7 @@ async function testFolder({ settings, api: access, dataFolder }) {
   const api = aurral(access);
   const appSettings = await api.settings();
   const { root, found } = await folderOf(api, settings, appSettings, {
-    writable: settings.clean === true,
+    writable: settings.clean === true || settings.deleteOwned === true,
   });
   const profile = profileOf(appSettings);
   // Aurral builds its job list while the folder is read.

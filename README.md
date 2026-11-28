@@ -135,6 +135,19 @@ A file stays, for later runs to delete, while it's the track of a job Aurral is 
 
 Each run also removes folders anywhere in slskd's folder that have no audio left, only covers, playlists, `.cue` sheets, rip logs, lyrics, and text files, like the ones Aurral's own imports leave behind. It deletes those files one by one, then the folder, only if nothing else has arrived in it. A folder with anything else, like a PDF booklet or a file changed in the last 30 minutes, stays.
 
+### Delete files the Library already has
+
+Off at first. Turn it on to delete files in slskd's folder for Library tracks Aurral already has at the same quality or better, like an MP3 of a track the Library has as FLAC, or another copy of the same FLAC. These fill nothing, and they're most of what stays in the folder once the plugin has done its work. Each one is logged with the reason, like `Deleted usertwo/Album X/01 Song One.mp3 (483 KB): the Library has Artist A - Song One on Album X as flac-standard, better than this mp3-320`.
+
+Only confident matches are deleted: the file is tagged with the same title and artist, or MusicBrainz recording, on the same album, within 10 seconds of the track's length. Aurral has the Library's file, and both qualities are known and in your profile. A file stays if:
+
+- it's better than the Library's file
+- it's also the track of a job that isn't done yet, like a missing track, one Aurral is downloading or holding for review, or one the plugin is using
+- it changed in the last 30 minutes
+- it's untagged, or for music that isn't in your Library
+
+Folders left with no audio go, as with **Delete used files and duplicates**. Turn on **Dry run** first: the log lists what would be deleted, with the reasons.
+
 Turn on **Dry run** to see which files would fill which tracks. It logs them under `plugin:downloads-cleaner` in Aurral's log and changes nothing.
 
 To update, select **Update** on the plugin's page. Aurral downloads the latest release again.
