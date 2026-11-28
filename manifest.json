@@ -1,7 +1,7 @@
 {
   "id": "downloads-cleaner",
   "name": "Downloads Cleaner",
-  "version": "0.2.0",
+  "version": "0.1.1",
   "api": 1,
   "description": "Fills missing and cutoff-unmet tracks from the files already in slskd's downloads folder, so Aurral doesn't download them again, and can then delete the used files and their duplicates.",
   "repository": "https://github.com/justgitready/aurral-downloads-cleaner",
