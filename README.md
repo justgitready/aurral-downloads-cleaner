@@ -48,7 +48,13 @@ Put quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/01 - Low Tide.flac in t
 Put vinylghost/The Lantern Society - Northern Lights/02 - Aurora Road.flac in the Library for missing track The Lantern Society - Aurora Road
 ...
 Aurral took quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/02 - Paper Boats_639012345678909871.flac for Mira Vale - Paper Boats
-Deleted 3 files (0.0 MB): quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/02 - Paper Boats.flac, ...
+Deleted the old Library file /music/Mira Vale/Glass Harbor/02 - Paper Boats.mp3 for Mira Vale - Paper Boats, replaced by 02 - Paper Boats.flac
+Deleted quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/02 - Paper Boats.flac (250 KB)
+Deleted quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/02 - Paper Boats_639012345678901234.flac (250 KB)
+Deleted quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/02 - Paper Boats_639012345678909871.flac (250 KB)
+Freed 750 KB from 3 files in slskd's downloads
+...
+Deleted quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/cover.jpg, left beside the audio
 Removed the emptied folder quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]
 Resumed Aurral's downloads
 Run took 64s (folder: 12 files, 0 read 0.0s, earlier files 0.0s, plan 0.0s, placing 7 0.4s, upgrade scan 3.1s, waiting for Aurral 60.5s) and 66 calls to Aurral

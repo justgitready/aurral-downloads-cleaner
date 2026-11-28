@@ -234,9 +234,14 @@ async function confirm(context, { upgradesFinal = false, jobs = null } = {}) {
     if (taken) {
       console.log(`Aurral took ${entry.source} for ${entry.track}`);
       // Aurral used another Library file for the track, so the one the plugin put there goes.
-      if (entry.placedFile && finalPath !== entry.target)
+      if (entry.placedFile && finalPath !== entry.target) {
         await fs.rm(entry.target, { force: true });
-      if (entry.backup) await dropBackup(entry.backup);
+        console.log(`Deleted ${entry.target}: Aurral used ${finalPath} for ${entry.track}`);
+      }
+      if (entry.backup) {
+        await dropBackup(entry.backup);
+        console.log(`Deleted the old Library file ${entry.finalPath} for ${entry.track}, replaced by ${path.basename(entry.target)}`);
+      }
       if (entry.kind === "upgrade")
         for (const other of jobs.values())
           if (other.upgradeForJobId === entry.jobId && other.status === "pending")
