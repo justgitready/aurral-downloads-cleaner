@@ -17,12 +17,12 @@ The plugin downloads nothing. It matches the files in the folder against Aurral'
 Needs an Aurral with plugins, currently nightly.
 
 1. In **Settings > Plugins**, paste `https://github.com/justgitready/aurral-downloads-cleaner` under **Install from a link**.
-2. Open **Downloads Cleaner**. Leave **slskd downloads folder** empty: the plugin asks slskd where it saves finished downloads, the way Aurral does, and turns that into a path Aurral sees with your slskd mappings in **Settings > Downloads > Remote path mappings**. Aurral needs to read the folder, and to write to it for **Delete used files and duplicates**.
+2. Open **Downloads Cleaner**. Leave **slskd downloads folder** empty: the plugin asks slskd where it saves finished downloads, the way Aurral does, and turns that into a path Aurral sees with your slskd mappings in **Settings > Downloads > Remote path mappings**. It fills the field in on **Test** or its first run, and you can change it there. Empty the field to have it look again. Aurral needs to read the folder, and to write to it for **Delete used files and duplicates**.
    - If Test can't find the folder, or you want another one, enter it as Aurral sees it. In Docker, that's the path inside Aurral's container, like `/downloads/slskd`.
    - slskd only reports its folder to an API key with the administrator role, the same as Aurral's own storage check needs.
    - Mappings set with Aurral's `PATH_MAPPINGS` environment variable aren't visible to the plugin. Add them in **Remote path mappings**, or enter the folder.
 3. Leave **API access** on. The plugin reads Aurral's missing and cutoff-unmet tracks, pauses downloads, and starts Library scans through Aurral's API.
-4. Select **Test**. It shows the folder it uses, how many audio files are in it, and how many tracks they can fill.
+4. Select **Test**. It fills in the folder if the field is empty, and shows the folder it uses, how many audio files are in it, and how many tracks they can fill.
 5. Turn the plugin on.
 
 ## Use

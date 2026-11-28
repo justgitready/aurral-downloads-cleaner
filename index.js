@@ -14,6 +14,7 @@ import {
 } from "./lib/place.js";
 import { files as indexed, inside, refresh } from "./lib/scan.js";
 
+const PLUGIN_ID = "downloads-cleaner";
 const STATE_FILE = "state.json";
 // A run has 10 minutes. Reading tags gets part of it, and a big folder carries on next run.
 const INDEX_BUDGET_MS = 150_000;
@@ -31,8 +32,9 @@ const exists = (file) =>
   );
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// The folder entered on the plugin's page, or else the one slskd reports to Aurral.
-async function folderOf(settings, appSettings, { writable = false } = {}) {
+// The folder entered on the plugin's page, or else the one slskd reports to
+// Aurral, which is then saved on the plugin's page, where it can be changed.
+async function folderOf(api, settings, appSettings, { writable = false } = {}) {
   const chosen = String(settings.folder ?? "").trim();
   let root = chosen && path.resolve(chosen);
   let found = false;
@@ -49,6 +51,11 @@ async function folderOf(settings, appSettings, { writable = false } = {}) {
   await fs.access(root, constants.R_OK | (writable ? constants.W_OK : 0)).catch(() => {
     throw new Error(`Aurral can't ${writable ? "delete files in" : "read"} ${root}`);
   });
+  if (found)
+    await api.saveOwnSettings(PLUGIN_ID, { folder: root }).then(
+      () => console.log(`Using ${root}, the folder slskd reports, and saved it on the plugin's page`),
+      (error) => console.warn(`Couldn't save ${root} on the plugin's page: ${error.message}`),
+    );
   return { root, found };
 }
 
@@ -205,7 +212,7 @@ async function scanChanged(api, albumIds) {
 async function run({ settings, api: access, dataFolder, libraryFolder }) {
   const api = aurral(access);
   const appSettings = await api.settings();
-  const { root } = await folderOf(settings, appSettings, { writable: settings.clean === true });
+  const { root } = await folderOf(api, settings, appSettings, { writable: settings.clean === true });
   const state = await readState(dataFolder);
   const profile = profileOf(appSettings);
   const context = { api, state, settings, dataFolder, root, profile };
@@ -323,7 +330,7 @@ export default {
   async test({ settings, api: access, dataFolder }) {
     const api = aurral(access);
     const appSettings = await api.settings();
-    const { root, found } = await folderOf(settings, appSettings, {
+    const { root, found } = await folderOf(api, settings, appSettings, {
       writable: settings.clean === true,
     });
     const profile = profileOf(appSettings);
@@ -331,7 +338,7 @@ export default {
     const picks = plan(await api.jobs(), files, profile, new Set());
     const count = (kind) => picks.filter((pick) => pick.kind === kind).length;
     return {
-      message: `Found ${Object.keys(files).length} audio files in ${root}${found ? ", the folder slskd reports" : ""}${complete ? "" : " so far"}. They fill ${count("missing")} missing and ${count("upgrade")} cutoff-unmet tracks.`,
+      message: `Found ${Object.keys(files).length} audio files in ${root}${found ? ", the folder slskd reports, now saved above" : ""}${complete ? "" : " so far"}. They fill ${count("missing")} missing and ${count("upgrade")} cutoff-unmet tracks.`,
     };
   },
 
