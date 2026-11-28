@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { aurral } from "./lib/aurral.js";
 import { clean } from "./lib/clean.js";
+import { findSlskdFolder } from "./lib/folder.js";
 import { candidates, profileOf } from "./lib/match.js";
 import {
   dropBackup,
@@ -30,14 +31,25 @@ const exists = (file) =>
   );
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function folderOf(settings, { writable = false } = {}) {
-  const root = path.resolve(String(settings.folder ?? "").trim());
+// The folder entered on the plugin's page, or else the one slskd reports to Aurral.
+async function folderOf(settings, appSettings, { writable = false } = {}) {
+  const chosen = String(settings.folder ?? "").trim();
+  let root = chosen && path.resolve(chosen);
+  let found = false;
+  if (!root) {
+    try {
+      root = (await findSlskdFolder(appSettings)).folder;
+      found = true;
+    } catch (error) {
+      throw new Error(`Couldn't find slskd's downloads folder: ${error.message}.`);
+    }
+  }
   const stat = await fs.stat(root).catch(() => null);
   if (!stat?.isDirectory()) throw new Error(`There's no folder at ${root}`);
   await fs.access(root, constants.R_OK | (writable ? constants.W_OK : 0)).catch(() => {
     throw new Error(`Aurral can't ${writable ? "delete files in" : "read"} ${root}`);
   });
-  return root;
+  return { root, found };
 }
 
 // What a run leaves for the next: whether it paused Aurral's downloads, and the files it handed
@@ -191,10 +203,11 @@ async function scanChanged(api, albumIds) {
 }
 
 async function run({ settings, api: access, dataFolder, libraryFolder }) {
-  const root = await folderOf(settings, { writable: settings.clean === true });
   const api = aurral(access);
+  const appSettings = await api.settings();
+  const { root } = await folderOf(settings, appSettings, { writable: settings.clean === true });
   const state = await readState(dataFolder);
-  const profile = profileOf(await api.settings());
+  const profile = profileOf(appSettings);
   const context = { api, state, settings, dataFolder, root, profile };
 
   // A run that stopped halfway may have left downloads paused.
@@ -308,14 +321,17 @@ let running = null;
 
 export default {
   async test({ settings, api: access, dataFolder }) {
-    const root = await folderOf(settings, { writable: settings.clean === true });
     const api = aurral(access);
-    const profile = profileOf(await api.settings());
+    const appSettings = await api.settings();
+    const { root, found } = await folderOf(settings, appSettings, {
+      writable: settings.clean === true,
+    });
+    const profile = profileOf(appSettings);
     const { files, complete } = await refresh(dataFolder, root, 15_000);
     const picks = plan(await api.jobs(), files, profile, new Set());
     const count = (kind) => picks.filter((pick) => pick.kind === kind).length;
     return {
-      message: `Found ${Object.keys(files).length} audio files in ${root}${complete ? "" : " so far"}. They fill ${count("missing")} missing and ${count("upgrade")} cutoff-unmet tracks.`,
+      message: `Found ${Object.keys(files).length} audio files in ${root}${found ? ", the folder slskd reports" : ""}${complete ? "" : " so far"}. They fill ${count("missing")} missing and ${count("upgrade")} cutoff-unmet tracks.`,
     };
   },
 
