@@ -31,12 +31,16 @@ The plugin runs every hour once it's on. You can also start it yourself.
 
 ### Run it now
 
-Admins see these in the menus of Library albums, artists, and tracks:
+Admins get four items in Library menus:
 
-- **Fill all from slskd downloads**, in any album or artist menu, runs the plugin over every missing and cutoff-unmet track, as the hourly run does, without waiting for it.
-- **Fill from slskd downloads** covers only the album, artist, or tracks you chose it on, for filling the gaps you're looking at.
+| Item | Menu | Fills |
+|---|---|---|
+| **Fill Library from slskd downloads** | Any album | Every missing and cutoff-unmet track, as the hourly run does, without waiting for it. Which album you open it from doesn't matter: Aurral has no other menu for plugins to use. |
+| **Fill album from slskd downloads** | An album | That album's tracks |
+| **Fill artist from slskd downloads** | An artist | That artist's tracks |
+| **Fill tracks from slskd downloads** | A track, or several selected | Those tracks |
 
-Both search the whole slskd downloads folder, wherever slskd saved the files. They run in the background, and Aurral shows what they did when they finish, like "Put files from slskd's downloads folder in the Library for 2 missing tracks of Artist A - Album X." **Test** names the albums the folder can fill, so you know where it's worth running. A run started while another is going waits for it.
+All of them search the whole slskd downloads folder, wherever slskd saved the files. They run in the background, and Aurral shows what they did when they finish, like "Put files from slskd's downloads folder in the Library for 2 missing tracks of Artist A - Album X." **Test** names the albums the folder can fill, so you know where it's worth running. A run started while another is going waits for it.
 
 ### What a run does
 

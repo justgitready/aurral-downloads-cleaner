@@ -526,7 +526,7 @@ async function testFolder({ settings, api: access, dataFolder }) {
   const folder = `Found ${Object.keys(files).length} audio files in ${root}${found ? " (the folder slskd reports, now saved above)" : ""}${complete ? "" : " so far; the plugin reads the rest in its runs"}.`;
   const fills = `They fill ${count("missing")} missing and ${count("upgrade")} cutoff-unmet tracks`;
   const how =
-    "Once on, the plugin fills them every hour, or now with Fill all from slskd downloads in a Library album or artist menu.";
+    "Once on, the plugin fills them every hour, or now with Fill Library from slskd downloads in any Library album's menu.";
   // Aurral shows at most 500 characters, so the album names go first when it's long.
   const named = `${folder} ${fills}${picks.length ? ` of ${albumsNamed(picks)}` : ""}. ${how}`;
   return { message: fit(named.length <= 500 ? named : `${folder} ${fills}. ${how}`) };
@@ -602,6 +602,5 @@ export default {
     "fill-artist": fromMenu("artist"),
     "fill-tracks": fromMenu("track"),
     "fill-all-album": fromMenu("album", { all: true }),
-    "fill-all-artist": fromMenu("artist", { all: true }),
   },
 };
