@@ -1,10 +1,10 @@
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { aurral } from "./lib/aurral.js";
+import { aurral, usage } from "./lib/aurral.js";
 import { clean } from "./lib/clean.js";
 import { findSlskdFolder } from "./lib/folder.js";
-import { candidates, profileOf } from "./lib/match.js";
+import { candidates, lookupOf, profileOf } from "./lib/match.js";
 import {
   dropBackup,
   existingTrackFile,
@@ -20,8 +20,14 @@ const STATE_FILE = "state.json";
 // A run has 10 minutes. Reading tags gets part of it, and a big folder carries on next run.
 const INDEX_BUDGET_MS = 150_000;
 const SCAN_WAIT_MS = 2 * 60_000;
-const POLL_MS = 2000;
-const CONFIRM_WAIT_MS = 90_000;
+const TEST_ANSWER_MS = 25_000;
+// Each file placed costs a few API calls, so a big backlog fills over a few runs.
+const MAX_PLACED_PER_RUN = 1000;
+const UPGRADE_CHECKS_MS = [0, 5000, 10_000, 15_000];
+// A menu run waits this long for Aurral to take the files, to say how it went.
+const MENU_WAIT_MS = 60_000;
+// More changed albums than this get one whole-Library scan instead.
+const MAX_ALBUM_SCANS = 5;
 // A missing track Aurral hasn't taken by then was turned down, so its files stay.
 const GIVE_UP_MS = 2 * 86_400_000;
 const CUTOFF_UNMET = new Set(["upgrade", "below-floor"]);
@@ -32,6 +38,28 @@ const exists = (file) =>
     () => false,
   );
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Whether two files hold the same audio: the same size, and the same first
+// and last 64 KB. Read locally, so it costs no call to Aurral.
+async function sameContent(left, right) {
+  const [a, b] = await Promise.all([fs.stat(left), fs.stat(right)]).catch(() => [null, null]);
+  if (!a || !b || a.size !== b.size) return false;
+  const chunk = Math.min(65_536, a.size);
+  const read = async (file) => {
+    const handle = await fs.open(file, "r");
+    try {
+      const head = Buffer.alloc(chunk);
+      const tail = Buffer.alloc(chunk);
+      await handle.read(head, 0, chunk, 0);
+      await handle.read(tail, 0, chunk, a.size - chunk);
+      return Buffer.concat([head, tail]);
+    } finally {
+      await handle.close();
+    }
+  };
+  const [x, y] = await Promise.all([read(left), read(right)]);
+  return x.equals(y);
+}
 
 // The folder entered on the plugin's page, or else the one slskd reports to
 // Aurral, which is then saved on the plugin's page, where it can be changed.
@@ -60,14 +88,52 @@ async function folderOf(api, settings, appSettings, { writable = false } = {}) {
   return { root, found };
 }
 
-// What a run leaves for the next: whether it paused Aurral's downloads, and the files it handed
-// to Aurral that Aurral hasn't taken yet.
+// What a run leaves for the next: whether it paused Aurral's downloads, the
+// files it handed to Aurral that Aurral hasn't taken yet, and the files Aurral
+// turned down, by track, so they aren't tried again.
 async function readState(dataFolder) {
   const saved = await fs
     .readFile(path.join(dataFolder, STATE_FILE), "utf8")
     .then(JSON.parse)
     .catch(() => null);
-  return { pausedByPlugin: saved?.pausedByPlugin === true, placed: saved?.placed ?? [] };
+  return {
+    pausedByPlugin: saved?.pausedByPlugin === true,
+    placed: saved?.placed ?? [],
+    rejected: saved?.rejected ?? {},
+  };
+}
+
+// Remembers that Aurral turned down `entry`'s file for its track, as the track
+// was then. A changed file or track is tried again.
+function reject(state, entry, files) {
+  const file = files[entry.source];
+  (state.rejected[entry.jobId] ??= []).push({
+    source: entry.source,
+    size: file?.size ?? null,
+    mtimeMs: file?.mtimeMs ?? null,
+    tier: entry.fromTier ?? null,
+  });
+}
+
+const wasRejected = (state, job, relative, file) =>
+  (state.rejected[job.id] ?? []).some(
+    (seen) =>
+      seen.source === relative &&
+      seen.size === file.size &&
+      seen.mtimeMs === file.mtimeMs &&
+      seen.tier === (job.qualityTier ?? null),
+  );
+
+// Drops what's remembered for tracks that are gone or changed since.
+function pruneRejected(state, jobs) {
+  for (const id of Object.keys(state.rejected)) {
+    const job = jobs.get(id) ?? jobs.get(Number(id));
+    const kept = job
+      ? state.rejected[id].filter((seen) => seen.tier === (job.qualityTier ?? null))
+      : [];
+    if (kept.length) state.rejected[id] = kept;
+    else delete state.rejected[id];
+  }
 }
 
 async function writeState(dataFolder, state) {
@@ -84,7 +150,7 @@ const isCutoffUnmet = (job) =>
   CUTOFF_UNMET.has(job.qualityState);
 
 // The tracks in Aurral's missing and cutoff-unmet lists that a file in the folder can fill.
-function plan(jobs, files, profile, skip) {
+function plan(jobs, files, profile, skip, state = null) {
   const taken = new Set();
   const upgrading = new Set(
     jobs
@@ -92,13 +158,17 @@ function plan(jobs, files, profile, skip) {
       .map((job) => job.upgradeForJobId),
   );
   const picks = [];
+  const lookup = lookupOf(files);
   for (const job of jobs) {
     if (skip.has(job.id)) continue;
     const missing = isLibraryJob(job) && (job.status === "failed" || job.status === "pending");
-    const upgrade = isCutoffUnmet(job) && !upgrading.has(job.id);
+    // Without Aurral's rating of the track's file, no file can be shown to be
+    // better: it could even be the same file.
+    const upgrade = isCutoffUnmet(job) && Boolean(job.qualityTier) && !upgrading.has(job.id);
     if (!missing && !upgrade) continue;
-    const match = candidates(files, job, profile, upgrade ? job.qualityTier : null).find(
-      ({ relative }) => !taken.has(relative),
+    const match = candidates(lookup, job, profile, upgrade ? job.qualityTier : null).find(
+      ({ relative, file }) =>
+        !taken.has(relative) && !(state && wasRejected(state, job, relative, file)),
     );
     if (!match) continue;
     taken.add(match.relative);
@@ -119,20 +189,46 @@ async function finalPathOf(api, jobId) {
   return finalPath ? path.resolve(finalPath) : null;
 }
 
+// Aurral's jobs with these ids, and any upgrades waiting for them. The full
+// list is big on a real Library and costs Aurral a second or more to build,
+// so the short failed, waiting, and downloading lists come first, and the
+// done list only when one of the ids isn't in them.
+async function jobsOf(api, ids) {
+  const lists = await Promise.all(["failed", "pending", "downloading"].map((s) => api.jobs(s)));
+  const jobs = new Map(lists.flat().map((job) => [job.id, job]));
+  if ([...ids].some((id) => !jobs.has(id)))
+    for (const job of await api.jobs("done")) jobs.set(job.id, job);
+  return jobs;
+}
+
+const extensionOf = (file) => path.extname(file).slice(1).toLowerCase();
+
+// Where Aurral keeps the track's file. Aurral's job list leaves paths out but
+// says the file's extension, so a done job whose extension matches the file
+// the plugin put there is at it, with no call. Otherwise one call asks.
+async function fileOf(api, job, entry) {
+  if (job?.status !== "done") return null;
+  if (job.streamFormat === extensionOf(entry.target) && (await exists(entry.target)))
+    return entry.target;
+  const finalPath = await finalPathOf(api, job.id);
+  return finalPath && (await exists(finalPath)) ? finalPath : null;
+}
+
 // Checks each file handed to Aurral: once Aurral uses it, the folder's copies can go. An upgrade
-// Aurral didn't take gets the old file back.
-async function confirm(context, { upgradesFinal = false } = {}) {
+// Aurral didn't take gets the old file back. `jobs` is a job list the caller
+// already has, or the short lists are read.
+async function confirm(context, { upgradesFinal = false, jobs = null } = {}) {
   const { api, state, settings, dataFolder, root, profile } = context;
-  const jobs = new Map((await api.jobs()).map((job) => [job.id, job]));
+  if (!state.placed.length) return;
+  jobs ??= await jobsOf(api, state.placed.map((entry) => entry.jobId));
   const files = await indexed(dataFolder, root);
   const keep = [];
   for (const entry of state.placed) {
     const job = jobs.get(entry.jobId);
-    const finalPath = job?.status === "done" ? await finalPathOf(api, entry.jobId) : null;
+    const finalPath = await fileOf(api, job, entry);
     // An upgrade counts once Aurral has read the new file and its quality changed.
     const taken =
       finalPath &&
-      (await exists(finalPath)) &&
       (entry.kind === "missing" ||
         (finalPath === entry.target && job.qualityTier !== entry.fromTier));
     if (taken) {
@@ -158,6 +254,7 @@ async function confirm(context, { upgradesFinal = false } = {}) {
     }
     if (entry.kind === "upgrade" && upgradesFinal) {
       await undoReplace(entry);
+      reject(state, entry, files);
       console.warn(`Put back the old file for ${entry.track}: Aurral didn't take ${entry.source}`);
       continue;
     }
@@ -165,6 +262,7 @@ async function confirm(context, { upgradesFinal = false } = {}) {
       entry.kind === "missing" &&
       (!job || job.status === "failed" || Date.now() - entry.at > GIVE_UP_MS)
     ) {
+      reject(state, entry, files);
       console.warn(`Aurral didn't take ${entry.source} for ${entry.track}, so its files stay`);
       continue;
     }
@@ -196,9 +294,14 @@ async function albumsOf(api, picks, jobs) {
   return albums;
 }
 
-// Scans the albums that changed, or the whole Library when an album isn't known.
+// Scans the albums that changed, or the whole Library when an album isn't
+// known or more than a few changed: one quick whole-Library scan re-reads
+// only changed files, and is one scan to follow instead of many.
 async function scanChanged(api, albumIds) {
-  if (albumIds.includes(null)) return [await api.scan()];
+  if (albumIds.includes(null) || new Set(albumIds).size > MAX_ALBUM_SCANS) {
+    console.log("Scanning the Library for the changed files");
+    return [await api.scan()];
+  }
   const jobs = [];
   for (const albumId of new Set(albumIds)) {
     const jobId = await api.scan({ albumId });
@@ -212,7 +315,31 @@ async function scanChanged(api, albumIds) {
 
 // One run: from the schedule over every track, or from a menu over `scope`'s.
 // Answers what it did, for the menu's message.
-async function run({ settings, api: access, dataFolder, libraryFolder }, scope = null) {
+async function run(input, scope) {
+  const started = Date.now();
+  const calls = usage.calls;
+  const steps = [];
+  let last = started;
+  // Records how long each step took, for the run's summary line.
+  const mark = (step) => {
+    steps.push(`${step} ${((Date.now() - last) / 1000).toFixed(1)}s`);
+    last = Date.now();
+  };
+  try {
+    return await runSteps(input, scope, mark, { waitMs: scope === undefined ? 0 : MENU_WAIT_MS });
+  } finally {
+    console.log(
+      `Run took ${Math.round((Date.now() - started) / 1000)}s (${steps.join(", ")}) and ${usage.calls - calls} calls to Aurral`,
+    );
+  }
+}
+
+async function runSteps(
+  { settings, api: access, dataFolder, libraryFolder },
+  scope,
+  mark,
+  { waitMs = 0 } = {},
+) {
   const result = { matched: 0, missing: 0, upgrade: 0, taken: 0, complete: true, dryRun: false };
   const api = aurral(access);
   const appSettings = await api.settings();
@@ -227,17 +354,27 @@ async function run({ settings, api: access, dataFolder, libraryFolder }, scope =
     state.pausedByPlugin = false;
     await writeState(dataFolder, state);
   }
-  if (state.placed.length) await confirm(context, { upgradesFinal: true });
-
+  // Aurral builds its job list while the folder is checked. That one list
+  // serves the whole run: checking the files earlier runs placed, and the plan.
+  const allJobs = api.jobs();
+  allJobs.catch(() => {});
   result.complete = (await refresh(dataFolder, root, INDEX_BUDGET_MS)).complete;
+  mark("folder");
+  const jobList = await allJobs;
+  const byId = new Map(jobList.map((job) => [job.id, job]));
+  if (state.placed.length) await confirm(context, { upgradesFinal: true, jobs: byId });
+  pruneRejected(state, byId);
+  mark("earlier files");
   const files = await indexed(dataFolder, root);
   const picks = plan(
-    (await api.jobs()).filter((job) => !scope || scope.matches(job)),
+    jobList.filter((job) => !scope || scope.matches(job)),
     files,
     profile,
     new Set(state.placed.map((entry) => entry.jobId)),
+    state,
   );
   result.matched = picks.length;
+  mark("plan");
   if (!picks.length) return result;
   if (settings.dryRun === true) {
     result.dryRun = true;
@@ -258,10 +395,17 @@ async function run({ settings, api: access, dataFolder, libraryFolder }, scope =
   }
   try {
     // Now that nothing moves, each track must still be what it was when the plan was made.
-    const now = new Map((await api.jobs()).map((job) => [job.id, job]));
+    const now = await jobsOf(
+      api,
+      picks.map((pick) => pick.job.id),
+    );
     const albums = await albumsOf(api, picks, now);
     const changed = [];
     for (const pick of picks) {
+      if (mine.size >= MAX_PLACED_PER_RUN) {
+        console.log(`Placed ${MAX_PLACED_PER_RUN} files; the next run places the rest`);
+        break;
+      }
       const job = now.get(pick.job.id);
       const source = inside(root, pick.source);
       const still =
@@ -288,6 +432,11 @@ async function run({ settings, api: access, dataFolder, libraryFolder }, scope =
           const finalPath = await finalPathOf(api, job.id);
           if (!finalPath || !inside(libraryFolder, path.relative(libraryFolder, finalPath)))
             continue;
+          if (await sameContent(source, finalPath)) {
+            reject(state, { ...entry, fromTier: job.qualityTier ?? null }, files);
+            await writeState(dataFolder, state);
+            continue;
+          }
           Object.assign(
             entry,
             { finalPath, fromTier: job.qualityTier ?? null },
@@ -305,20 +454,20 @@ async function run({ settings, api: access, dataFolder, libraryFolder }, scope =
       result[pick.kind] += 1;
       if (pick.kind === "upgrade") changed.push(albums.get(job.id) ?? null);
     }
+    mark(`placing ${mine.size}`);
     // Aurral reads the new files' quality, and moves an upgraded track to its new file.
     if (state.placed.some((entry) => entry.kind === "upgrade")) {
       if (!(await api.scanned(await scanChanged(api, changed), SCAN_WAIT_MS)))
         console.warn("Aurral's Library scan didn't finish in 2 minutes");
-      await confirm(context);
-      for (
-        let waited = 0;
-        waited < CONFIRM_WAIT_MS && state.placed.some((entry) => entry.kind === "upgrade");
-        waited += POLL_MS
-      ) {
-        await sleep(POLL_MS);
+      // Aurral moves upgraded tracks to their new files as the scan ends, so
+      // a few checks spaced out are enough, each reading Aurral's done list.
+      for (const pause of UPGRADE_CHECKS_MS) {
+        await sleep(pause);
         await confirm(context);
+        if (!state.placed.some((entry) => entry.kind === "upgrade")) break;
       }
       await confirm(context, { upgradesFinal: true });
+      mark("upgrade scan");
     }
   } finally {
     if (state.pausedByPlugin) {
@@ -328,13 +477,16 @@ async function run({ settings, api: access, dataFolder, libraryFolder }, scope =
       console.log("Resumed Aurral's downloads");
     }
   }
-  // The retried tracks find their files as Aurral's downloads pick them up again.
-  for (let waited = 0; waited < CONFIRM_WAIT_MS && state.placed.length; waited += 5000) {
+  // The retried tracks find their files as Aurral's downloads pick them up
+  // again. A scheduled run doesn't wait: the next one checks them with its own
+  // job list. A menu run waits a little, to say what Aurral took.
+  for (let waited = 0; waited < waitMs && state.placed.length; waited += 5000) {
     await sleep(5000);
     await confirm(context);
   }
+  if (waitMs) mark("waiting for Aurral");
   const waiting = new Set(state.placed.map((entry) => entry.jobId));
-  const jobs = new Map((await api.jobs()).map((job) => [job.id, job]));
+  const jobs = mine.size ? await jobsOf(api, mine) : new Map();
   for (const jobId of mine)
     if (!waiting.has(jobId) && jobs.get(jobId)?.status === "done") result.taken += 1;
   return result;
@@ -357,6 +509,33 @@ function report(scope, result) {
   return `Put files from slskd's downloads folder in the Library for ${what} ${where}. Aurral has taken ${result.taken} of ${placed}${result.taken < placed ? "; the plugin checks the rest on its next runs" : ""}.${reading}`;
 }
 
+async function testFolder({ settings, api: access, dataFolder }) {
+  const started = Date.now();
+  const api = aurral(access);
+  const appSettings = await api.settings();
+  const { root, found } = await folderOf(api, settings, appSettings, {
+    writable: settings.clean === true,
+  });
+  const profile = profileOf(appSettings);
+  // Aurral builds its job list while the folder is read.
+  const jobs = api.jobs();
+  const left = TEST_ANSWER_MS - 5000 - (Date.now() - started);
+  const { files, complete } = await refresh(dataFolder, root, left - 3000, left);
+  const picks = plan(await jobs, files, profile, new Set());
+  const count = (kind) => picks.filter((pick) => pick.kind === kind).length;
+  const folder = `Found ${Object.keys(files).length} audio files in ${root}${found ? " (the folder slskd reports, now saved above)" : ""}${complete ? "" : " so far; the plugin reads the rest in its runs"}.`;
+  const fills = `They fill ${count("missing")} missing and ${count("upgrade")} cutoff-unmet tracks`;
+  const how =
+    "Once on, the plugin fills them every hour, or now with Fill all from slskd downloads in a Library album or artist menu.";
+  // Aurral shows at most 500 characters, so the album names go first when it's long.
+  const named = `${folder} ${fills}${picks.length ? ` of ${albumsNamed(picks)}` : ""}. ${how}`;
+  return { message: fit(named.length <= 500 ? named : `${folder} ${fills}. ${how}`) };
+}
+
+// Aurral turns down a message longer than 500 characters.
+const fit = (text) => (text.length <= 500 ? text : `${text.slice(0, 499)}…`);
+
+
 // Runs one at a time. A scheduled run skips while another run is going; a
 // menu run waits for it, since a menu run has 30 minutes.
 let current = null;
@@ -376,7 +555,7 @@ const fromMenu =
   (target, { all = false } = {}) =>
   async (input) => {
     const scope = all ? null : scopeOf(target, input);
-    const message = report(scope, await exclusive(() => run(input, scope)));
+    const message = fit(report(scope, await exclusive(() => run(input, scope))));
     console.log(message);
     return { message };
   };
@@ -391,19 +570,26 @@ function albumsNamed(picks) {
 }
 
 export default {
-  async test({ settings, api: access, dataFolder }) {
-    const api = aurral(access);
-    const appSettings = await api.settings();
-    const { root, found } = await folderOf(api, settings, appSettings, {
-      writable: settings.clean === true,
+  // Aurral gives Test 30 seconds and turns the plugin off after it runs out
+  // twice, so Test answers within TEST_ANSWER_MS whatever the folder's size.
+  // Reading the folder carries on in later Tests and runs.
+  async test(input) {
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(
+        () =>
+          resolve({
+            message:
+              "Still reading slskd's downloads folder, which is big. That carries on in the background and in the plugin's runs. Select Test again in a minute to see what it found.",
+          }),
+        TEST_ANSWER_MS,
+      );
     });
-    const profile = profileOf(appSettings);
-    const { files, complete } = await refresh(dataFolder, root, 15_000);
-    const picks = plan(await api.jobs(), files, profile, new Set());
-    const count = (kind) => picks.filter((pick) => pick.kind === kind).length;
-    return {
-      message: `Found ${Object.keys(files).length} audio files in ${root}${found ? ", the folder slskd reports, now saved above" : ""}${complete ? "" : " so far"}. They fill ${count("missing")} missing and ${count("upgrade")} cutoff-unmet tracks${picks.length ? ` of ${albumsNamed(picks)}` : ""}. Once the plugin is on, it fills them every hour. To fill them now, choose Fill all from slskd downloads in any Library album or artist menu, or Fill from slskd downloads for just that album, artist, or track.`,
-    };
+    try {
+      return await Promise.race([testFolder(input), late]);
+    } finally {
+      clearTimeout(timer);
+    }
   },
 
   async scheduled(input) {

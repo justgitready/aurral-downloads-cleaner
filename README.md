@@ -40,19 +40,23 @@ Both search the whole slskd downloads folder, wherever slskd saved the files. Th
 
 ### What a run does
 
-A big folder takes a few runs to read: the plugin reads each file's tags once and keeps what it learns in its data folder.
+The plugin reads each file's tags once, about 700 files a second, and keeps what it learns in its data folder. After that, a run only reads new or changed files: checking 30,000 files takes a few seconds. A run that finds nothing to fill makes two calls to Aurral's API.
 
 Each run, it:
 
 1. Matches the folder's files to Aurral's tracks by title and artist, or MusicBrainz recording, on the same album and within 10 seconds of the track's length. Files without tags are matched by their names, like `Artist - Album (2020)/01 - Song.flac`.
    - **Missing**: Library tracks that failed to download or are still waiting.
-   - **Cutoff unmet**: Library tracks below your quality profile's cutoff, matched only to files your profile ranks higher.
+   - **Cutoff unmet**: Library tracks below your quality profile's cutoff, matched only to files your profile ranks higher than the track's current file. A track whose current quality Aurral couldn't read is left alone, since no file can be shown to be better.
 2. Pauses Aurral's downloads, so nothing changes while it works, and checks that each track is still missing or cutoff-unmet.
 3. Puts each file in the Library:
    - A missing track's file goes where Aurral looks for the track before it downloads, `Artist/Album/02 - Song.flac`. The plugin then retries the track, and Aurral uses the file instead of downloading it.
    - A cutoff-unmet track's file replaces the old one under the same name, with its own extension. The old file waits in the plugin's data folder.
-4. Has Aurral rescan only the album folders it changed, so Aurral reads the new files without walking the whole Library. An album Aurral can't find by its MusicBrainz ID gets a whole-Library scan instead, which still re-reads only changed files. When Aurral doesn't see an upgrade as better, the plugin puts the old file back.
+4. Has Aurral rescan only the album folders it changed, so Aurral reads the new files without walking the whole Library. More than five albums, or an album Aurral can't find by its MusicBrainz ID, get one whole-Library scan instead, which still re-reads only changed files. When Aurral doesn't see an upgrade as better, the plugin puts the old file back, and doesn't offer that file for that track again.
 5. Resumes downloads, unless they were paused before it started.
+
+Aurral takes the missing tracks' files as its downloads pick the retried tracks up again. The next run sees which it took, from the job list it reads anyway, and cleans up then. A menu run waits up to a minute, to say what Aurral took.
+
+Each file placed costs about one call to Aurral's API, to retry its track. The plugin keeps to 1,500 calls in any 15 minutes, under a third of what Aurral allows, and places at most 1,000 files a run.
 
 If a run stops halfway, the next one resumes downloads first. Turn on **Don't pause downloads** to leave them running.
 
