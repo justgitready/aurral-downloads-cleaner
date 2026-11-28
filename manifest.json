@@ -1,0 +1,47 @@
+{
+  "id": "downloads-cleaner",
+  "name": "Downloads Cleaner",
+  "version": "0.1.0",
+  "api": 1,
+  "description": "Fills missing and cutoff-unmet tracks from the files already in slskd's downloads folder, so Aurral doesn't download them again, and can then delete the used files and their duplicates.",
+  "repository": "https://github.com/justgitready/aurral-downloads-cleaner",
+  "uses": [
+    "Your slskd downloads folder's files",
+    "Your Library folder's files",
+    "Aurral's API, to read missing and cutoff-unmet tracks and pause downloads"
+  ],
+  "settings": [
+    {
+      "key": "folder",
+      "label": "slskd downloads folder",
+      "type": "text",
+      "required": true,
+      "help": "The folder slskd saves finished downloads in, as Aurral sees it, like /downloads/slskd."
+    },
+    {
+      "key": "clean",
+      "label": "Delete used files and duplicates",
+      "type": "boolean",
+      "help": "Once Aurral has taken a file from the folder, deletes it, slskd's numbered copies of it, and the same track from other downloads unless it's better quality. Folders left with no audio are removed too."
+    },
+    {
+      "key": "keepDownloading",
+      "label": "Don't pause downloads",
+      "type": "boolean",
+      "help": "Off: pauses Aurral's downloads while the plugin puts files in the Library, and resumes them after. On: leaves downloads running."
+    },
+    {
+      "key": "dryRun",
+      "label": "Dry run",
+      "type": "boolean",
+      "help": "Logs which files would fill which tracks, under plugin:downloads-cleaner in Aurral's log, without changing anything."
+    }
+  ],
+  "test": true,
+  "actions": [],
+  "events": [],
+  "downloadSource": null,
+  "importList": null,
+  "schedule": "1h",
+  "apiAccess": true
+}
