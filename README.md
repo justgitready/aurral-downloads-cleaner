@@ -47,16 +47,17 @@ Paused Aurral's downloads
 Put quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/01 - Low Tide.flac in the Library for upgrade track Mira Vale - Low Tide
 Put vinylghost/The Lantern Society - Northern Lights/02 - Aurora Road.flac in the Library for missing track The Lantern Society - Aurora Road
 ...
+Hard linked 7 and copied 0 files into the Library
 Aurral took quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/02 - Paper Boats_639012345678909871.flac for Mira Vale - Paper Boats
 Deleted the old Library file /music/Mira Vale/Glass Harbor/02 - Paper Boats.mp3 for Mira Vale - Paper Boats, replaced by 02 - Paper Boats.flac
+...
+Resumed Aurral's downloads
 Deleted quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/02 - Paper Boats.flac (250 KB)
 Deleted quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/02 - Paper Boats_639012345678901234.flac (250 KB)
 Deleted quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/02 - Paper Boats_639012345678909871.flac (250 KB)
-Freed 750 KB from 3 files in slskd's downloads
 ...
-Deleted quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/cover.jpg, left beside the audio
-Removed the emptied folder quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]
-Resumed Aurral's downloads
+Removed quietlistener/Mira Vale - Glass Harbor (2023) [FLAC], with cover.jpg
+Freed 750 KB from 3 files in slskd's downloads
 Run took 64s (folder: 12 files, 0 read 0.0s, earlier files 0.0s, plan 0.0s, placing 7 0.4s, upgrade scan 3.1s, waiting for Aurral 60.5s) and 66 calls to Aurral
 ```
 
@@ -71,11 +72,15 @@ Needs an Aurral with plugins, currently nightly.
    - Mappings set with Aurral's `PATH_MAPPINGS` environment variable aren't visible to the plugin. Add them in **Remote path mappings**, or enter the folder.
 3. Leave **API access** on. The plugin reads Aurral's missing and cutoff-unmet tracks, pauses downloads, and starts Library scans through Aurral's API.
 4. Select **Test**. It fills in the folder if the field is empty, and shows the folder it uses, how many audio files are in it, and which albums' tracks they can fill.
-5. Turn the plugin on. It then runs every hour, or whenever you start it from a menu. See [Run it now](#run-it-now).
+5. Turn the plugin on. It then runs every hour, or as often as **Run every (minutes)** says, and whenever you start it from a menu. See [Run it now](#run-it-now).
 
 ## Use
 
-The plugin runs every hour once it's on. You can also start it yourself.
+The plugin runs every hour once it's on. To change that, enter a multiple of 15 from 15 to 1440 in **Run every (minutes)**, like 15, 30, or 120. Empty means 60. Aurral's plugin settings have no dropdown, so it's a number field. Any other number turns scheduled runs off and shows why on the plugin's page and in **Test**, until you fix it. Menu runs still work. Aurral's page shows the plugin's schedule as every 15 minutes: that's how often Aurral asks, and the plugin skips the times that aren't due.
+
+A scheduled run ends within 8 minutes, before Aurral's 10-minute limit, and a menu run within 25 of its 30. What a run doesn't get to waits for the next one, so runs never overlap.
+
+You can also start it yourself.
 
 ### Run it now
 
@@ -83,7 +88,7 @@ Admins get four items in Library menus:
 
 | Item | Menu | Fills |
 |---|---|---|
-| **Fill Library from slskd downloads** | Any album | Every missing and cutoff-unmet track, as the hourly run does, without waiting for it. Which album you open it from doesn't matter: Aurral has no other menu for plugins to use. |
+| **Fill Library from slskd downloads** | Any album | Every missing and cutoff-unmet track, as the scheduled run does, without waiting for it. Which album you open it from doesn't matter: Aurral has no other menu for plugins to use. |
 | **Fill album from slskd downloads** | An album | That album's tracks |
 | **Fill artist from slskd downloads** | An artist | That artist's tracks |
 | **Fill tracks from slskd downloads** | A track, or several selected | Those tracks |
@@ -101,16 +106,18 @@ Each run, it:
    - **Cutoff unmet**: Library tracks below your quality profile's cutoff, matched only to files your profile ranks higher than the track's current file. A track whose current quality Aurral couldn't read is left alone, since no file can be shown to be better.
 2. Pauses Aurral's downloads, so nothing changes while it works, and checks that each track is still missing or cutoff-unmet.
 3. Puts each file in the Library:
-   - A missing track's file goes where Aurral looks for the track before it downloads, `Artist/Album/02 - Song.flac`. The plugin then retries the track, and Aurral uses the file instead of downloading it.
-   - A cutoff-unmet track's file replaces the old one under the same name, with its own extension. The old file waits in the plugin's data folder.
+   - A missing track's file goes where Aurral looks for the track before it downloads, `Artist/Album/02 - Song.flac`, with its `.lrc` lyrics if slskd has them beside it. The plugin then retries the track, and Aurral uses the file instead of downloading it.
+   - A cutoff-unmet track's file replaces the old one under the same name, with its own extension. The old file waits beside it, hidden, until Aurral has read the new one.
+
+   Files go in as hard links: instant, with no extra disk space, and the file stays in slskd's folder until cleanup deletes it there. That needs slskd's folder and the Library on one filesystem, as Aurral sees them. In Docker, separate mounts like `/downloads` and `/music` count as two filesystems even on one disk, so mount one shared folder holding both instead. Otherwise the plugin copies, and logs that once.
 4. Has Aurral rescan only the album folders it changed, so Aurral reads the new files without walking the whole Library. More than five albums, or an album Aurral can't find by its MusicBrainz ID, get one whole-Library scan instead, which still re-reads only changed files. When Aurral doesn't see an upgrade as better, the plugin puts the old file back, and doesn't offer that file for that track again.
-5. Resumes downloads, unless they were paused before it started.
+5. Resumes downloads, unless they were paused before it started. They're paused only while files go in and the upgrade scan runs.
 
 Aurral takes the missing tracks' files as its downloads pick the retried tracks up again. The next run sees which it took, from the job list it reads anyway, and cleans up then. A menu run waits up to a minute, to say what Aurral took.
 
 Each file placed costs about one call to Aurral's API, to retry its track. The plugin keeps to 1,500 calls in any 15 minutes, under a third of what Aurral allows, and places at most 1,000 files a run.
 
-If a run stops halfway, the next one resumes downloads first. Turn on **Don't pause downloads** to leave them running.
+If Aurral stops a run halfway, the next one resumes downloads first and puts back an old file it was replacing, and logs both. Turn on **Don't pause downloads** to leave them running.
 
 The plugin only fills tracks in your Library, not flow tracks.
 
@@ -122,7 +129,9 @@ Off at first. Turn it on to delete files once Aurral has taken a track from the 
 - slskd's numbered copies of it in the same folder
 - the same track on the same album from other downloads, unless your profile ranks it higher
 
-A folder left with no audio is removed too, along with covers, playlists, logs, and text files slskd downloaded beside the audio. Other files, like another track of the same album, stay. Nothing is deleted while Aurral hasn't taken a file, or after it turns one down.
+A file stays, for later runs to delete, while it's the track of a job Aurral is downloading or holding for review, since Aurral may be about to import it. So does a file that changed in the last 30 minutes. Nothing is deleted while Aurral hasn't taken a file, or after it turns one down. The plugin only sees the Library's jobs and the playlists its API key can open, so it can't protect a file another user's private playlist is downloading.
+
+Each run also removes folders anywhere in slskd's folder that have no audio left, only covers, playlists, `.cue` sheets, rip logs, lyrics, and text files, like the ones Aurral's own imports leave behind. It deletes those files one by one, then the folder, only if nothing else has arrived in it. A folder with anything else, like a PDF booklet or a file changed in the last 30 minutes, stays.
 
 Turn on **Dry run** to see which files would fill which tracks. It logs them under `plugin:downloads-cleaner` in Aurral's log and changes nothing.
 

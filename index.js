@@ -2,14 +2,16 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { aurral, usage } from "./lib/aurral.js";
-import { clean } from "./lib/clean.js";
+import { clean, sweep } from "./lib/clean.js";
 import { findSlskdFolder } from "./lib/folder.js";
 import { candidates, lookupOf, profileOf } from "./lib/match.js";
 import {
+  backupOf,
   dropBackup,
   existingTrackFile,
   placeMissing,
   replaceFile,
+  replacementOf,
   undoReplace,
 } from "./lib/place.js";
 import { files as indexed, inside, refresh } from "./lib/scan.js";
@@ -23,6 +25,50 @@ const SCAN_WAIT_MS = 2 * 60_000;
 const TEST_ANSWER_MS = 25_000;
 // Each file placed costs a few API calls, so a big backlog fills over a few runs.
 const MAX_PLACED_PER_RUN = 1000;
+// Aurral stops a scheduled run after 10 minutes, and a menu run after 30,
+// killing the plugin's process. A run ends well before, so it always resumes
+// downloads itself; what it didn't get to waits for the next run.
+const SCHEDULED_RUN_MS = 8 * 60_000;
+const MENU_RUN_MS = 25 * 60_000;
+// Time kept back at the end of a run for the upgrade scan and cleanup.
+const WRAP_UP_MS = 3 * 60_000;
+// How long a run spends looking for folders left with no audio.
+const SWEEP_MS = 20_000;
+// Aurral calls the schedule every 15 minutes; the plugin runs as often as its
+// setting says, in 15-minute steps up to a day, an hour if it's empty. Aurral's
+// calls drift by a little, so a run counts as due a couple of minutes early.
+const STEP_MINUTES = 15;
+const DEFAULT_MINUTES = 60;
+const MAX_MINUTES = 24 * 60;
+const DUE_SLACK_MS = 2 * 60_000;
+const LAST_RUN_FILE = "last-run.json";
+
+// The run interval in minutes. Aurral saves settings without asking the
+// plugin, so a value off the 15-minute steps is turned down here, where every
+// scheduled run and Test check it: the schedule doesn't run until it's fixed.
+function intervalOf(settings) {
+  const raw = settings?.runEvery;
+  if (raw === undefined || raw === null || String(raw).trim() === "") return DEFAULT_MINUTES;
+  const minutes = Number(raw);
+  if (!Number.isInteger(minutes) || minutes < STEP_MINUTES || minutes > MAX_MINUTES || minutes % STEP_MINUTES)
+    throw new Error(
+      `"Run every" is ${String(raw).trim()}, which isn't a multiple of ${STEP_MINUTES} minutes from ${STEP_MINUTES} to ${MAX_MINUTES}, like 15, 30, 45, or 60. Scheduled runs are off until it's changed or emptied`,
+    );
+  return minutes;
+}
+
+// Whether a scheduled run is due, and if so, records that it starts now.
+async function due({ settings, dataFolder }) {
+  const file = path.join(dataFolder, LAST_RUN_FILE);
+  const last = await fs
+    .readFile(file, "utf8")
+    .then((text) => JSON.parse(text).at ?? 0)
+    .catch(() => 0);
+  const now = Date.now();
+  if (now - last < intervalOf(settings) * 60_000 - DUE_SLACK_MS) return false;
+  await fs.writeFile(file, JSON.stringify({ at: now }));
+  return true;
+}
 const UPGRADE_CHECKS_MS = [0, 5000, 10_000, 15_000];
 // A menu run waits this long for Aurral to take the files, to say how it went.
 const MENU_WAIT_MS = 60_000;
@@ -89,8 +135,8 @@ async function folderOf(api, settings, appSettings, { writable = false } = {}) {
 }
 
 // What a run leaves for the next: whether it paused Aurral's downloads, the
-// files it handed to Aurral that Aurral hasn't taken yet, and the files Aurral
-// turned down, by track, so they aren't tried again.
+// files it handed to Aurral that Aurral hasn't taken yet, the files Aurral
+// turned down, by track, so they aren't tried again, and what's left to clean up.
 async function readState(dataFolder) {
   const saved = await fs
     .readFile(path.join(dataFolder, STATE_FILE), "utf8")
@@ -100,6 +146,10 @@ async function readState(dataFolder) {
     pausedByPlugin: saved?.pausedByPlugin === true,
     placed: saved?.placed ?? [],
     rejected: saved?.rejected ?? {},
+    // An upgrade's file swap under way, so a run stopped in the middle is undone.
+    swap: saved?.swap ?? null,
+    // Files Aurral took whose copies in the folder are still to be deleted.
+    cleanup: saved?.cleanup ?? [],
   };
 }
 
@@ -218,7 +268,7 @@ async function fileOf(api, job, entry) {
 // Aurral didn't take gets the old file back. `jobs` is a job list the caller
 // already has, or the short lists are read.
 async function confirm(context, { upgradesFinal = false, jobs = null } = {}) {
-  const { api, state, settings, dataFolder, root, profile } = context;
+  const { api, state, dataFolder, root, settings } = context;
   if (!state.placed.length) return;
   jobs ??= await jobsOf(api, state.placed.map((entry) => entry.jobId));
   const files = await indexed(dataFolder, root);
@@ -247,14 +297,7 @@ async function confirm(context, { upgradesFinal = false, jobs = null } = {}) {
           if (other.upgradeForJobId === entry.jobId && other.status === "pending")
             await api.cancel(other.id).catch(() => {});
       if (settings.clean === true && files[entry.source])
-        await clean({
-          root,
-          dataFolder,
-          files,
-          used: entry.source,
-          profile,
-          dryRun: settings.dryRun === true,
-        });
+        state.cleanup.push({ source: entry.source, file: files[entry.source], at: Date.now() });
       continue;
     }
     if (entry.kind === "upgrade" && upgradesFinal) {
@@ -275,6 +318,58 @@ async function confirm(context, { upgradesFinal = false, jobs = null } = {}) {
   }
   state.placed = keep;
   await writeState(dataFolder, state);
+}
+
+// An upgrade's swap that a stopped run left halfway: the old file goes back.
+async function finishSwap(state, dataFolder) {
+  if (!state.swap) return;
+  if (await undoReplace(state.swap).catch((error) => console.warn(`Couldn't put back ${state.swap.finalPath}: ${error.message}`)))
+    console.log(`Put back ${state.swap.finalPath}, which the last run was replacing when Aurral stopped it`);
+  state.swap = null;
+  await writeState(dataFolder, state);
+}
+
+// Deletes the copies in the folder of files Aurral took. A copy that's the
+// track of a job Aurral is downloading, or holding for review, may be the file
+// Aurral is about to import or that waits for review, so it stays until that
+// job is over. Each entry is tried again on later runs for GIVE_UP_MS.
+async function tidy(context, jobList = null) {
+  const { api, state, settings, dataFolder, root, profile } = context;
+  if (settings.clean !== true || !state.cleanup.length) return;
+  const busy = jobList
+    ? jobList.filter((job) => job.status === "downloading" || job.status === "blocked")
+    : (await Promise.all(["downloading", "blocked"].map((status) => api.jobs(status)))).flat();
+  const files = await indexed(dataFolder, root);
+  const lookup = lookupOf(files);
+  const keep = new Set(busy.flatMap((job) => candidates(lookup, job, null).map(({ relative }) => relative)));
+  const left = [];
+  for (const entry of state.cleanup) {
+    const waiting = await clean({
+      root,
+      dataFolder,
+      files: files[entry.source] ? files : { ...files, [entry.source]: entry.file },
+      used: entry.source,
+      profile,
+      keep,
+      dryRun: settings.dryRun === true,
+    });
+    if (waiting && Date.now() - entry.at < GIVE_UP_MS) left.push(entry);
+  }
+  if (left.length)
+    console.log(`Left copies of ${left.length} used files in the folder for now: Aurral may still need them`);
+  state.cleanup = left;
+  await writeState(dataFolder, state);
+}
+
+async function sweepFolders({ settings, root }, timeLeft) {
+  if (settings.clean !== true) return;
+  const { removed, complete } = await sweep(root, Math.min(SWEEP_MS, timeLeft - 10_000), {
+    dryRun: settings.dryRun === true,
+  });
+  if (removed || !complete)
+    console.log(
+      `Removed ${removed} folders with no audio left in slskd's downloads${complete ? "" : "; the next run looks at the rest"}`,
+    );
 }
 
 // The Library album of each cutoff-unmet track, so a scan reads only the
@@ -331,7 +426,11 @@ async function run(input, scope) {
     last = Date.now();
   };
   try {
-    return await runSteps(input, scope, mark, { waitMs: scope === undefined ? 0 : MENU_WAIT_MS });
+    const menu = scope !== undefined;
+    return await runSteps(input, scope, mark, {
+      waitMs: menu ? MENU_WAIT_MS : 0,
+      deadline: started + (menu ? MENU_RUN_MS : SCHEDULED_RUN_MS),
+    });
   } finally {
     console.log(
       `Run took ${Math.round((Date.now() - started) / 1000)}s (${steps.join(", ")}) and ${usage.calls - calls} calls to Aurral`,
@@ -343,7 +442,7 @@ async function runSteps(
   { settings, api: access, dataFolder, libraryFolder },
   scope,
   mark,
-  { waitMs = 0 } = {},
+  { waitMs = 0, deadline },
 ) {
   const result = { matched: 0, missing: 0, upgrade: 0, taken: 0, complete: true, dryRun: false };
   const api = aurral(access);
@@ -352,18 +451,21 @@ async function runSteps(
   const state = await readState(dataFolder);
   const profile = profileOf(appSettings);
   const context = { api, state, settings, dataFolder, root, profile };
+  const left = () => deadline - Date.now();
 
-  // A run that stopped halfway may have left downloads paused.
+  // A run Aurral stopped halfway may have left downloads paused, or an upgrade's swap undone.
   if (state.pausedByPlugin) {
     await api.pause(false);
     state.pausedByPlugin = false;
     await writeState(dataFolder, state);
+    console.log("Resumed Aurral's downloads, which the last run left paused when Aurral stopped it");
   }
+  await finishSwap(state, dataFolder);
   // Aurral builds its job list while the folder is checked. That one list
   // serves the whole run: checking the files earlier runs placed, and the plan.
   const allJobs = api.jobs();
   allJobs.catch(() => {});
-  const folder = await refresh(dataFolder, root, INDEX_BUDGET_MS);
+  const folder = await refresh(dataFolder, root, Math.min(INDEX_BUDGET_MS, left() - WRAP_UP_MS));
   result.complete = folder.complete;
   mark(
     `folder: ${Object.keys(folder.files).length} files, ${folder.read} read${folder.complete ? "" : ", more next run"}`,
@@ -372,6 +474,7 @@ async function runSteps(
   const byId = new Map(jobList.map((job) => [job.id, job]));
   if (state.placed.length) await confirm(context, { upgradesFinal: true, jobs: byId });
   pruneRejected(state, byId);
+  await tidy(context, jobList);
   mark("earlier files");
   const files = await indexed(dataFolder, root);
   const picks = plan(
@@ -383,7 +486,10 @@ async function runSteps(
   );
   result.matched = picks.length;
   mark("plan");
-  if (!picks.length) return result;
+  if (!picks.length) {
+    await sweepFolders(context, left());
+    return result;
+  }
   if (settings.dryRun === true) {
     result.dryRun = true;
     for (const pick of picks) {
@@ -393,6 +499,7 @@ async function runSteps(
     return result;
   }
   const mine = new Set();
+  const how = { linked: 0, copied: 0 };
 
   const pause = settings.keepDownloading !== true && !(await api.worker()).paused;
   if (pause) {
@@ -412,6 +519,10 @@ async function runSteps(
     for (const pick of picks) {
       if (mine.size >= MAX_PLACED_PER_RUN) {
         console.log(`Placed ${MAX_PLACED_PER_RUN} files; the next run places the rest`);
+        break;
+      }
+      if (left() < WRAP_UP_MS) {
+        console.log(`Placed ${mine.size} files before the run's time ran out; the next run places the rest`);
         break;
       }
       const job = now.get(pick.job.id);
@@ -434,7 +545,12 @@ async function runSteps(
         if (pick.kind === "missing") {
           const existing = await existingTrackFile(libraryFolder, job);
           entry.placedFile = !existing;
-          entry.target = existing ?? (await placeMissing(libraryFolder, job, source));
+          if (existing) entry.target = existing;
+          else {
+            const placed = await placeMissing(libraryFolder, job, source);
+            entry.target = placed.target;
+            how[placed.how] += 1;
+          }
           if (job.status === "failed") await api.retry(job.id);
         } else {
           const finalPath = await finalPathOf(api, job.id);
@@ -445,36 +561,44 @@ async function runSteps(
             await writeState(dataFolder, state);
             continue;
           }
-          Object.assign(
-            entry,
-            { finalPath, fromTier: job.qualityTier ?? null },
-            await replaceFile({ dataFolder, jobId: job.id, finalPath, source }),
-          );
+          // Saved before the swap, so the next run puts the old file back if this one is stopped.
+          state.swap = { finalPath, target: replacementOf(finalPath, source), backup: backupOf(finalPath) };
+          await writeState(dataFolder, state);
+          const swapped = await replaceFile({ finalPath, source });
+          how[swapped.how] += 1;
+          Object.assign(entry, { finalPath, fromTier: job.qualityTier ?? null, target: swapped.target, backup: swapped.backup });
         }
       } catch (error) {
         console.warn(`Couldn't use ${pick.source} for ${entry.track}: ${error.message}`);
+        state.swap = null;
+        await writeState(dataFolder, state);
         continue;
       }
       console.log(`Put ${pick.source} in the Library for ${pick.kind} track ${entry.track}`);
       state.placed.push(entry);
+      state.swap = null;
       await writeState(dataFolder, state);
       mine.add(job.id);
       result[pick.kind] += 1;
       if (pick.kind === "upgrade") changed.push(albums.get(job.id) ?? null);
     }
+    if (how.linked || how.copied)
+      console.log(`Hard linked ${how.linked} and copied ${how.copied} files into the Library`);
     mark(`placing ${mine.size}`);
     // Aurral reads the new files' quality, and moves an upgraded track to its new file.
     if (state.placed.some((entry) => entry.kind === "upgrade")) {
-      if (!(await api.scanned(await scanChanged(api, changed), SCAN_WAIT_MS)))
-        console.warn("Aurral's Library scan didn't finish in 2 minutes");
+      const scanWait = Math.max(0, Math.min(SCAN_WAIT_MS, left() - 30_000));
+      if (!(await api.scanned(await scanChanged(api, changed), scanWait)))
+        console.warn(`Aurral's Library scan didn't finish in ${Math.round(scanWait / 1000)}s; the next run checks the upgrades`);
       // Aurral moves upgraded tracks to their new files as the scan ends, so
       // a few checks spaced out are enough, each reading Aurral's done list.
       for (const pause of UPGRADE_CHECKS_MS) {
+        if (left() < pause + 15_000) break;
         await sleep(pause);
         await confirm(context);
         if (!state.placed.some((entry) => entry.kind === "upgrade")) break;
       }
-      await confirm(context, { upgradesFinal: true });
+      if (left() > 15_000) await confirm(context, { upgradesFinal: true });
       mark("upgrade scan");
     }
   } finally {
@@ -488,11 +612,13 @@ async function runSteps(
   // The retried tracks find their files as Aurral's downloads pick them up
   // again. A scheduled run doesn't wait: the next one checks them with its own
   // job list. A menu run waits a little, to say what Aurral took.
-  for (let waited = 0; waited < waitMs && state.placed.length; waited += 5000) {
+  for (let waited = 0; waited < waitMs && state.placed.length && left() > 15_000; waited += 5000) {
     await sleep(5000);
     await confirm(context);
   }
   if (waitMs) mark("waiting for Aurral");
+  await tidy(context);
+  await sweepFolders(context, left());
   const waiting = new Set(state.placed.map((entry) => entry.jobId));
   const jobs = mine.size ? await jobsOf(api, mine) : new Map();
   for (const jobId of mine)
@@ -519,6 +645,7 @@ function report(scope, result) {
 
 async function testFolder({ settings, api: access, dataFolder }) {
   const started = Date.now();
+  intervalOf(settings);
   const api = aurral(access);
   const appSettings = await api.settings();
   const { root, found } = await folderOf(api, settings, appSettings, {
@@ -534,7 +661,7 @@ async function testFolder({ settings, api: access, dataFolder }) {
   const folder = `Found ${Object.keys(files).length} audio files in ${root}${found ? " (the folder slskd reports, now saved above)" : ""}${complete ? "" : " so far; the plugin reads the rest in its runs"}.`;
   const fills = `They fill ${count("missing")} missing and ${count("upgrade")} cutoff-unmet tracks`;
   const how =
-    "Once on, the plugin fills them every hour, or now with Fill Library from slskd downloads in any Library album's menu.";
+    `Once on, the plugin fills them every ${intervalOf(settings)} minutes, or now with Fill Library from slskd downloads in any Library album's menu.`;
   // Aurral shows at most 500 characters, so the album names go first when it's long.
   const named = `${folder} ${fills}${picks.length ? ` of ${albumsNamed(picks)}` : ""}. ${how}`;
   return { message: fit(named.length <= 500 ? named : `${folder} ${fills}. ${how}`) };
@@ -601,7 +728,7 @@ export default {
   },
 
   async scheduled(input) {
-    if (current) return;
+    if (current || !(await due(input))) return;
     await exclusive(() => run(input));
   },
 

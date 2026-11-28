@@ -1,9 +1,9 @@
 {
   "id": "downloads-cleaner",
   "name": "Downloads Cleaner",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "api": 1,
-  "description": "Fills missing and cutoff-unmet tracks from the files already in slskd's downloads folder, so Aurral doesn't download them again. Runs every hour, or from an album, artist, or track menu.",
+  "description": "Fills missing and cutoff-unmet tracks from the files already in slskd's downloads folder, so Aurral doesn't download them again. Runs every hour, or as often as set in 15-minute steps, or from an album, artist, or track menu.",
   "repository": "https://github.com/justgitready/aurral-downloads-cleaner",
   "uses": [
     "Your slskd downloads folder's files",
@@ -23,6 +23,12 @@
       "label": "Delete used files and duplicates",
       "type": "boolean",
       "help": "Once Aurral has taken a file from the folder, deletes it, slskd's numbered copies of it, and the same track from other downloads unless it's better quality. Folders left with no audio are removed too."
+    },
+    {
+      "key": "runEvery",
+      "label": "Run every (minutes)",
+      "type": "number",
+      "help": "A multiple of 15 from 15 to 1440, like 15, 30, 45, or 60. Empty means 60. Any other number turns scheduled runs off until it's fixed. A run ends within 8 minutes, so runs never overlap."
     },
     {
       "key": "keepDownloading",
@@ -71,6 +77,6 @@
   "events": [],
   "downloadSource": null,
   "importList": null,
-  "schedule": "1h",
+  "schedule": "15m",
   "apiAccess": true
 }
