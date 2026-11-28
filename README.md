@@ -113,6 +113,8 @@ Each run, it:
 4. Has Aurral rescan only the album folders it changed, so Aurral reads the new files without walking the whole Library. More than five albums, or an album Aurral can't find by its MusicBrainz ID, get one whole-Library scan instead, which still re-reads only changed files. When Aurral doesn't see an upgrade as better, the plugin puts the old file back, and doesn't offer that file for that track again.
 5. Resumes downloads, unless they were paused before it started. They're paused only while files go in and the upgrade scan runs.
 
+Each run ends with a line in the log saying what's left and when the next scheduled run is, like `Done: none of the 3,412 audio files left in slskd's downloads folder fill Aurral's 120 missing tracks and 40 cutoff-unmet tracks. The next scheduled run is at about 10:42.` Tracks the plugin has handed to Aurral are counted as waiting for Aurral, not as missing. A run that ran out of time says how many files still fill tracks, and a run still reading a big folder says so. A menu run's message ends with the next scheduled run too.
+
 Aurral takes the missing tracks' files as its downloads pick the retried tracks up again. The next run sees which it took, from the job list it reads anyway, and cleans up then. A menu run waits up to a minute, to say what Aurral took.
 
 Each file placed costs about one call to Aurral's API, to retry its track. The plugin keeps to 1,500 calls in any 15 minutes, under a third of what Aurral allows, and places at most 1,000 files a run.

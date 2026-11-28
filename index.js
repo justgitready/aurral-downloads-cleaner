@@ -57,17 +57,51 @@ function intervalOf(settings) {
   return minutes;
 }
 
+const TICK_MS = STEP_MINUTES * 60_000;
+const readLastRun = (dataFolder) =>
+  fs
+    .readFile(path.join(dataFolder, LAST_RUN_FILE), "utf8")
+    .then(JSON.parse)
+    .catch(() => ({}));
+
 // Whether a scheduled run is due, and if so, records that it starts now.
+// Each of Aurral's calls is recorded too, due or not, so the plugin knows
+// when Aurral's next ones come and can say when it runs next.
 async function due({ settings, dataFolder }) {
-  const file = path.join(dataFolder, LAST_RUN_FILE);
-  const last = await fs
-    .readFile(file, "utf8")
-    .then((text) => JSON.parse(text).at ?? 0)
-    .catch(() => 0);
+  const { at = 0 } = await readLastRun(dataFolder);
   const now = Date.now();
-  if (now - last < intervalOf(settings) * 60_000 - DUE_SLACK_MS) return false;
-  await fs.writeFile(file, JSON.stringify({ at: now }));
-  return true;
+  const run = now - at >= intervalOf(settings) * 60_000 - DUE_SLACK_MS;
+  await fs.writeFile(
+    path.join(dataFolder, LAST_RUN_FILE),
+    JSON.stringify({ at: run ? now : at, tick: now }),
+  );
+  return run;
+}
+
+// The first of Aurral's 15-minute calls at which a scheduled run is due.
+async function nextRunAt({ settings, dataFolder }) {
+  const minutes = intervalOf(settings);
+  const { at, tick } = await readLastRun(dataFolder);
+  if (!at && !tick) return null;
+  let next = (tick ?? at) + TICK_MS;
+  while (next - (at ?? 0) < minutes * 60_000 - DUE_SLACK_MS) next += TICK_MS;
+  // Aurral was off or the plugin was turned off for a while: its calls come
+  // every 15 minutes from some time after now.
+  while (next < Date.now()) next += TICK_MS;
+  return next;
+}
+
+const clock = (time) => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+async function nextRunText(input) {
+  try {
+    const next = await nextRunAt(input);
+    return next
+      ? `The next scheduled run is at about ${clock(next)}.`
+      : `Scheduled runs come every ${intervalOf(input.settings)} minutes.`;
+  } catch (error) {
+    return `${error.message}.`;
+  }
 }
 const UPGRADE_CHECKS_MS = [0, 5000, 10_000, 15_000];
 // A menu run waits this long for Aurral to take the files, to say how it went.
@@ -427,10 +461,14 @@ async function run(input, scope) {
   };
   try {
     const menu = scope !== undefined;
-    return await runSteps(input, scope, mark, {
+    const result = await runSteps(input, scope, mark, {
       waitMs: menu ? MENU_WAIT_MS : 0,
       deadline: started + (menu ? MENU_RUN_MS : SCHEDULED_RUN_MS),
     });
+    result.files = Object.keys(await indexed(input.dataFolder, result.root)).length;
+    result.next = await nextRunText(input);
+    console.log(`${remaining(scope, result)} ${result.next}`);
+    return result;
   } finally {
     console.log(
       `Run took ${Math.round((Date.now() - started) / 1000)}s (${steps.join(", ")}) and ${usage.calls - calls} calls to Aurral`,
@@ -444,7 +482,18 @@ async function runSteps(
   mark,
   { waitMs = 0, deadline },
 ) {
-  const result = { matched: 0, missing: 0, upgrade: 0, taken: 0, complete: true, dryRun: false };
+  const result = {
+    matched: 0,
+    missing: 0,
+    upgrade: 0,
+    taken: 0,
+    complete: true,
+    dryRun: false,
+    // What's left: audio files in the folder, and Aurral's tracks still to fill.
+    files: 0,
+    missingTracks: 0,
+    upgradeTracks: 0,
+  };
   const api = aurral(access);
   const appSettings = await api.settings();
   const { root } = await folderOf(api, settings, appSettings, { writable: settings.clean === true });
@@ -452,6 +501,7 @@ async function runSteps(
   const profile = profileOf(appSettings);
   const context = { api, state, settings, dataFolder, root, profile };
   const left = () => deadline - Date.now();
+  result.root = root;
 
   // A run Aurral stopped halfway may have left downloads paused, or an upgrade's swap undone.
   if (state.pausedByPlugin) {
@@ -477,8 +527,17 @@ async function runSteps(
   await tidy(context, jobList);
   mark("earlier files");
   const files = await indexed(dataFolder, root);
+  const scoped = jobList.filter((job) => !scope || scope.matches(job));
+  // Tracks handed to Aurral, waiting for it to take their files, aren't left to fill.
+  const handed = new Set(state.placed.map((entry) => entry.jobId));
+  result.waiting = scoped.filter((job) => handed.has(job.id)).length;
+  result.missingTracks = scoped.filter(
+    (job) =>
+      !handed.has(job.id) && isLibraryJob(job) && (job.status === "failed" || job.status === "pending"),
+  ).length;
+  result.upgradeTracks = scoped.filter((job) => !handed.has(job.id) && isCutoffUnmet(job)).length;
   const picks = plan(
-    jobList.filter((job) => !scope || scope.matches(job)),
+    scoped,
     files,
     profile,
     new Set(state.placed.map((entry) => entry.jobId)),
@@ -623,16 +682,42 @@ async function runSteps(
   const jobs = mine.size ? await jobsOf(api, mine) : new Map();
   for (const jobId of mine)
     if (!waiting.has(jobId) && jobs.get(jobId)?.status === "done") result.taken += 1;
+  result.left = picks.length - mine.size;
+  // This run's placed tracks are Aurral's to take now, unless it already has.
+  result.missingTracks = Math.max(0, result.missingTracks - result.missing);
+  result.upgradeTracks = Math.max(0, result.upgradeTracks - result.upgrade);
+  result.waiting += mine.size - result.taken;
   return result;
 }
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
+const counted = (number, word) => `${number.toLocaleString("en-US")} ${word}${number === 1 ? "" : "s"}`;
+
+// What's left once a run is done: whether any file left in the folder still
+// fills one of Aurral's missing or cutoff-unmet tracks.
+function remaining(scope, result) {
+  const where = scope ? ` of ${scope.name}` : "";
+  const tracks = `${counted(result.missingTracks, "missing track")} and ${counted(result.upgradeTracks, "cutoff-unmet track")}${where}`;
+  const files = counted(result.files, "audio file");
+  const waiting = result.waiting
+    ? ` ${counted(result.waiting, "track")} ${result.waiting === 1 ? "has its file" : "have their files"} and ${result.waiting === 1 ? "waits" : "wait"} for Aurral to take ${result.waiting === 1 ? "it" : "them"}.`
+    : "";
+  if (result.dryRun) return `Dry run: slskd's downloads folder has ${files}. Aurral has ${tracks}.`;
+  if (result.left > 0)
+    return `${counted(result.left, "file")} in slskd's downloads folder still ${result.left === 1 ? "fills a track" : "fill tracks"}: the next run places ${result.left === 1 ? "it" : "them"}.${waiting}`;
+  if (!result.missingTracks && !result.upgradeTracks)
+    return `Done: Aurral has no missing or cutoff-unmet tracks${where} left without a file.${waiting}`;
+  if (!result.complete)
+    return `Nothing more in the ${files} read so far in slskd's downloads folder fills Aurral's ${tracks}. The rest are read on the next runs.${waiting}`;
+  return `Done: none of the ${files} left in slskd's downloads folder fill Aurral's ${tracks}.${waiting}`;
+}
+
 function report(scope, result) {
   const where = scope ? `of ${scope.name}` : "in your Library";
   const reading = result.complete ? "" : " The plugin is still reading slskd's downloads folder, so the next run may find more.";
   if (!result.matched)
-    return `Nothing in slskd's downloads folder fills a missing or cutoff-unmet track ${where}.${reading}`;
+    return `Nothing in slskd's downloads folder fills a missing or cutoff-unmet track ${where}.${reading} ${result.next}`;
   const what = [
     result.missing && `${plural(result.missing, "missing track")}`,
     result.upgrade && `${plural(result.upgrade, "cutoff-unmet track")}`,
@@ -640,7 +725,7 @@ function report(scope, result) {
   if (result.dryRun) return `Dry run: files in slskd's downloads folder would fill ${what} ${where}. See the plugin's log for which.${reading}`;
   if (!what) return `Files in slskd's downloads folder match ${plural(result.matched, "track")} ${where}, but they changed before the plugin could use them. Try again.`;
   const placed = result.missing + result.upgrade;
-  return `Put files from slskd's downloads folder in the Library for ${what} ${where}. Aurral has taken ${result.taken} of ${placed}${result.taken < placed ? "; the plugin checks the rest on its next runs" : ""}.${reading}`;
+  return `Put files from slskd's downloads folder in the Library for ${what} ${where}. Aurral has taken ${result.taken} of ${placed}${result.taken < placed ? "; the plugin checks the rest on its next runs" : ""}.${reading} ${result.next}`;
 }
 
 async function testFolder({ settings, api: access, dataFolder }) {
