@@ -12,6 +12,48 @@ slskd keeps every finished download, including ones Aurral never filed because o
 
 The plugin downloads nothing. It matches the files in the folder against Aurral's missing and cutoff-unmet tracks, and hands Aurral the ones it can use.
 
+## How it looks
+
+These screenshots come from a demo Aurral with made-up artists. The Library has *Glass Harbor* as 128 kbps MP3s, and *Northern Lights* with one of its four tracks. slskd's folder has better copies from earlier downloads, some of them twice.
+
+Aurral's own lists show what's missing and what's below the quality cutoff:
+
+![Aurral's Missing list: three tracks of Northern Lights](docs/screenshots/missing-before.jpg)
+
+![Aurral's Cutoff unmet list: four MP3 128 tracks of Glass Harbor](docs/screenshots/cutoff-before.jpg)
+
+On the plugin's page, **Test** finds slskd's folder by itself and says what the files there can fill:
+
+![The plugin's settings after Test: the folder filled in as /downloads, and "They fill 3 missing and 4 cutoff-unmet tracks of Mira Vale - Glass Harbor; The Lantern Society - Northern Lights"](docs/screenshots/test.jpg)
+
+It runs every hour. To run it now, open any album's menu:
+
+![An album's menu with Fill Library from slskd downloads and Fill album from slskd downloads](docs/screenshots/album-menu.jpg)
+
+When it's done, Aurral says what it filled, and the album has all its tracks:
+
+![The finished message over Northern Lights, now with 4 tracks](docs/screenshots/filled.jpg)
+
+Both lists are empty, and nothing was downloaded again:
+
+![Aurral's Missing list, empty](docs/screenshots/missing-after.jpg)
+
+![Aurral's Cutoff unmet list, empty](docs/screenshots/cutoff-after.jpg)
+
+Aurral's log shows each step, under `plugin:downloads-cleaner`:
+
+```
+Paused Aurral's downloads
+Put quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/01 - Low Tide.flac in the Library for upgrade track Mira Vale - Low Tide
+Put vinylghost/The Lantern Society - Northern Lights/02 - Aurora Road.flac in the Library for missing track The Lantern Society - Aurora Road
+...
+Aurral took quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/02 - Paper Boats_639012345678909871.flac for Mira Vale - Paper Boats
+Deleted 3 files (0.0 MB): quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]/02 - Paper Boats.flac, ...
+Removed the emptied folder quietlistener/Mira Vale - Glass Harbor (2023) [FLAC]
+Resumed Aurral's downloads
+Run took 64s (folder: 12 files, 0 read 0.0s, earlier files 0.0s, plan 0.0s, placing 7 0.4s, upgrade scan 3.1s, waiting for Aurral 60.5s) and 66 calls to Aurral
+```
+
 ## Install
 
 Needs an Aurral with plugins, currently nightly.
