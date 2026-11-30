@@ -4,7 +4,9 @@ import path from "node:path";
 import { aurral, usage } from "./lib/aurral.js";
 import { clean, dropRedundant, sweep } from "./lib/clean.js";
 import { findSlskdFolder } from "./lib/folder.js";
-import { candidates, lookupOf, profileOf, rank } from "./lib/match.js";
+import { bestTier, details, explainAll, summary } from "./lib/explain.js";
+import { albumNow, library } from "./lib/library.js";
+import { acceptable, candidates, lookupOf, profileOf, rank } from "./lib/match.js";
 import {
   backupOf,
   dropBackup,
@@ -42,6 +44,15 @@ const DEFAULT_MINUTES = 60;
 const MAX_MINUTES = 24 * 60;
 const DUE_SLACK_MS = 2 * 60_000;
 const LAST_RUN_FILE = "last-run.json";
+// How long a run spends reading the Library's tracks, when its saved copy is old.
+const LIBRARY_BUDGET_MS = 60_000;
+// Albums a run re-reads from Aurral before deleting files the Library has, one call each.
+const MAX_VERIFY_ALBUMS = 300;
+
+// Lines only written with Debug logging on. Aurral's plugin log has no debug
+// level, so they're info lines that start with "Debug:".
+const debugOf = (settings) =>
+  settings.debugLog === true ? (...args) => console.log("Debug:", ...args) : () => {};
 
 // The run interval in minutes. Aurral saves settings without asking the
 // plugin, so a value off the 15-minute steps is turned down here, where every
@@ -426,12 +437,123 @@ function redundantFiles({ profile }, jobList, files, exclude) {
   return [...doomed.values()];
 }
 
+// The files that fill a track, are one Aurral is working on, or that the run
+// is using, each with the track, so they're never deleted for the Library
+// having them and say why they stay.
+function busyFiles({ profile, state }, jobList, files, using) {
+  const lookup = lookupOf(files);
+  const placed = new Set([...using, ...state.placed.map((entry) => entry.source)]);
+  const open = new Map();
+  const fills = new Map();
+  for (const job of jobList) {
+    if (job.status === "done" && !isCutoffUnmet(job)) continue;
+    if (job.status === "cancelled") continue;
+    const track = describe(job);
+    if (isCutoffUnmet(job)) {
+      if (!job.qualityTier) continue;
+      for (const { relative } of candidates(lookup, job, profile, job.qualityTier))
+        if (!fills.has(relative)) fills.set(relative, `cutoff-unmet track ${track} (${job.qualityTier})`);
+      continue;
+    }
+    const missing = isLibraryJob(job) && (job.status === "failed" || job.status === "pending");
+    for (const { relative, file } of candidates(lookup, job, null)) {
+      if (missing && acceptable(profile, file.tier, null)) {
+        if (!fills.has(relative)) fills.set(relative, `missing track ${track}`);
+      } else if (!open.has(relative))
+        open.set(relative, `${track} (${job.status}${missing ? `; your profile doesn't take ${file.tier || "this quality"}` : ""})`);
+    }
+  }
+  return { placed, open, fills };
+}
+
+// Library tracks the folder has at the same quality or better, from the
+// plugin's copy of the Library, each checked against the album as Aurral has
+// it now: a track since deleted or downgraded keeps its file.
+async function ownedInLibrary(context, reasons) {
+  const { api, profile, settings, root, libraryFolder } = context;
+  const debug = debugOf(settings);
+  const overlap = [root, libraryFolder].every(Boolean) &&
+    (inside(libraryFolder, path.relative(libraryFolder, root)) || inside(root, path.relative(root, libraryFolder)) || path.resolve(root) === path.resolve(libraryFolder));
+  if (overlap) {
+    console.warn(`Not deleting files the Library has in ${root}: it's the Library folder, or inside it, so they may be the Library's own files`);
+    return [];
+  }
+  const byAlbum = new Map();
+  for (const [relative, reason] of reasons) {
+    if (reason.key !== "owned") continue;
+    const list = byAlbum.get(reason.entry.albumId);
+    if (list) list.push([relative, reason]);
+    else byAlbum.set(reason.entry.albumId, [[relative, reason]]);
+  }
+  const doomed = [];
+  let checked = 0;
+  for (const [albumId, list] of byAlbum) {
+    if (checked >= MAX_VERIFY_ALBUMS) {
+      debug(`Checked ${MAX_VERIFY_ALBUMS} albums; the next run checks the rest before deleting their files`);
+      break;
+    }
+    checked++;
+    const now = await albumNow(api.read, albumId).catch((error) => {
+      debug(`Couldn't check album ${albumId} in the Library: ${error.message}`);
+      return null;
+    });
+    if (!now) continue;
+    for (const [relative, reason] of list) {
+      const file = context.files[relative];
+      const current = now.find((entry) => entry.id === reason.entry.id);
+      const tier = current && bestTier(profile, current.tiers);
+      if (!tier || rank(profile, file.tier) < rank(profile, tier)) {
+        debug(`Kept ${relative}: the Library no longer has ${reason.entry.artist} - ${reason.entry.title} at ${reason.tier} or better`);
+        continue;
+      }
+      doomed.push({ relative, why: reason.why });
+    }
+  }
+  return doomed;
+}
+
+// What each file stays for, from the plugin's copy of the Library.
+async function reasonsFor(context, jobList, using) {
+  const { dataFolder, root, settings, profile, libraryCopy } = context;
+  if (!libraryCopy?.entries) return null;
+  const files = await indexed(dataFolder, root);
+  context.files = files;
+  const sets = busyFiles(context, jobList, files, using);
+  return explainAll(files, { entries: libraryCopy.entries, profile, sets, settings, now: Date.now() });
+}
+
+// Logs why the files left in the folder stay: the count for each reason, and
+// with Debug logging, each folder or file.
+async function explainLeft(context, jobList, using) {
+  const { settings, libraryCopy } = context;
+  if (!libraryCopy?.entries) {
+    const { progress } = libraryCopy ?? {};
+    console.log(
+      progress
+        ? `Reading the Library to compare it with slskd's downloads folder: ${progress.read.toLocaleString("en-US")} of ${(progress.total ?? 0).toLocaleString("en-US")} tracks so far; the next runs finish it and say why the files left stay`
+        : "Couldn't read the Library, so this run doesn't say why the files left in slskd's downloads folder stay",
+    );
+    return;
+  }
+  const reasons = await reasonsFor(context, jobList, using);
+  if (!reasons.size) return;
+  console.log(`${summary(reasons)}${settings.debugLog === true ? "" : " Turn on Debug logging to see each folder or file."}`);
+  const debug = debugOf(settings);
+  for (const line of details(reasons)) debug(line);
+}
+
 async function dropOwned(context, jobList, exclude = new Set()) {
   const { settings, state, dataFolder, root } = context;
   if (settings.deleteOwned !== true) return;
+  const reasons = await reasonsFor(context, jobList, exclude);
   for (const entry of state.placed) exclude.add(entry.source);
   const files = await indexed(dataFolder, root);
-  const doomed = redundantFiles(context, jobList, files, exclude);
+  const fromJobs = redundantFiles(context, jobList, files, exclude);
+  const listed = new Set(fromJobs.map(({ relative }) => relative));
+  const fromLibrary = reasons
+    ? (await ownedInLibrary(context, reasons)).filter(({ relative }) => !listed.has(relative))
+    : [];
+  const doomed = [...fromJobs, ...fromLibrary];
   if (!doomed.length) return;
   const dropped = await dropRedundant({ root, dataFolder, doomed, dryRun: settings.dryRun === true });
   if (settings.dryRun === true)
@@ -542,7 +664,7 @@ async function runSteps(
   const { root } = await folderOf(api, settings, appSettings, { writable: settings.clean === true || settings.deleteOwned === true });
   const state = await readState(dataFolder);
   const profile = profileOf(appSettings);
-  const context = { api, state, settings, dataFolder, root, profile };
+  const context = { api, state, settings, dataFolder, root, profile, libraryFolder };
   const left = () => deadline - Date.now();
   result.root = root;
 
@@ -564,6 +686,13 @@ async function runSteps(
     `folder: ${Object.keys(folder.files).length} files, ${folder.read} read${folder.complete ? "" : ", more next run"}`,
   );
   const jobList = await allJobs;
+  context.libraryCopy = await library(api.read, dataFolder, Math.max(0, Math.min(LIBRARY_BUDGET_MS, left() - WRAP_UP_MS)));
+  mark(`library: ${context.libraryCopy.entries ? context.libraryCopy.entries.length : "reading"}`);
+  debugOf(settings)(
+    context.libraryCopy.complete
+      ? `Using the plugin's copy of the Library from ${new Date(context.libraryCopy.readAt).toISOString()}, ${context.libraryCopy.entries.length} tracks`
+      : `Reading the Library's tracks: ${context.libraryCopy.progress?.read ?? 0} of ${context.libraryCopy.progress?.total ?? "?"} so far`,
+  );
   const byId = new Map(jobList.map((job) => [job.id, job]));
   if (state.placed.length) await confirm(context, { upgradesFinal: true, jobs: byId });
   pruneRejected(state, byId);
@@ -592,6 +721,7 @@ async function runSteps(
   if (!picks.length) {
     await dropOwned(context, jobList, using);
     await sweepFolders(context, left());
+    await explainLeft(context, jobList, using);
     return result;
   }
   if (settings.dryRun === true) {
@@ -601,6 +731,7 @@ async function runSteps(
       console.log(`Dry run: would use ${pick.source} for ${pick.kind} track ${describe(pick.job)}`);
     }
     await dropOwned(context, jobList, using);
+    await explainLeft(context, jobList, using);
     return result;
   }
   const mine = new Set();
@@ -725,6 +856,7 @@ async function runSteps(
   await tidy(context);
   await dropOwned(context, jobList, using);
   await sweepFolders(context, left());
+  await explainLeft(context, jobList, using);
   const waiting = new Set(state.placed.map((entry) => entry.jobId));
   const jobs = mine.size ? await jobsOf(api, mine) : new Map();
   for (const jobId of mine)

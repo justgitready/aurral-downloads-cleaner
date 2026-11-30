@@ -137,7 +137,9 @@ Each run also removes folders anywhere in slskd's folder that have no audio left
 
 ### Delete files the Library already has
 
-Off at first. Turn it on to delete files in slskd's folder for Library tracks Aurral already has at the same quality or better, like an MP3 of a track the Library has as FLAC, or another copy of the same FLAC. These fill nothing, and they're most of what stays in the folder once the plugin has done its work. Each one is logged with the reason, like `Deleted usertwo/Album X/01 Song One.mp3 (483 KB): the Library has Artist A - Song One on Album X as flac-standard, better than this mp3-320`.
+Off at first. Turn it on to delete files in slskd's folder for Library tracks Aurral already has at the same quality or better, like an MP3 of a track the Library has as FLAC, or another copy of the same FLAC. These fill nothing, and they're most of what stays in the folder once the plugin has done its work.
+
+This covers the whole Library, not only the tracks Aurral downloaded: music you had before Aurral, or added to the Library folder yourself, counts too. The plugin reads the Library's tracks through Aurral's API and keeps a copy in its data folder, read again every 6 hours. A big Library takes a few runs to read the first time. Just before deleting, it asks Aurral for the album again, so a file stays if the Library's copy has since gone or got worse. It doesn't delete anything this way when slskd's folder is the Library folder, or inside it. Each one is logged with the reason, like `Deleted usertwo/Album X/01 Song One.mp3 (483 KB): the Library has Artist A - Song One on Album X as flac-standard, better than this mp3-320`.
 
 Only confident matches are deleted: the file is tagged with the same title and artist, or MusicBrainz recording, on the same album, within 10 seconds of the track's length. Aurral has the Library's file, and both qualities are known and in your profile. A file stays if:
 
@@ -147,6 +149,29 @@ Only confident matches are deleted: the file is tagged with the same title and a
 - it's untagged, or for music that isn't in your Library
 
 Folders left with no audio go, as with **Delete used files and duplicates**. Turn on **Dry run** first: the log lists what would be deleted, with the reasons.
+
+### Why files stay
+
+Each run ends with a line counting the files left in slskd's folder by why they stay, like:
+
+```
+Kept 3,412 audio files in slskd's downloads folder. Not in the Library: 1,870; the Library has the song on another album: 640; the Library has them as good or better (Delete files the Library already has is off): 512; ...
+```
+
+Turn on **Debug logging** to also see each folder or file and its reason, as lines starting with `Debug:`, like `Debug: Kept u2/Artist C - Best Of/01 - Song A.mp3: the Library has Artist C - Song A on Album Z, not on Best Of`. A folder whose files all stay for the same reason gets one line. Leave it off to keep Aurral's log short.
+
+The reasons:
+
+| Reason | What to do |
+|---|---|
+| Changed in the last 30 minutes, handed to Aurral, or the track of a download Aurral hasn't finished | Nothing: a later run looks again. |
+| Fill missing or cutoff-unmet tracks | A later run places them, unless Aurral turned them down. |
+| The Library has them as good or better | Turn on **Delete files the Library already has**. |
+| The Library seems to have them, but tags, album, or length are missing | Tag the files, or delete them yourself. |
+| Better than the Library's copy | The Library's copy meets your cutoff, or Aurral doesn't list the track as cutoff unmet, so Aurral won't upgrade it. |
+| A quality Aurral can't rank or your profile leaves out | OGG, Opus, ALAC, MP3 under 128 kbps, or a tier your quality profile turns off. |
+| The Library has the song on another album, or with a length more than 10 seconds off | Often a compilation, deluxe edition, live or remastered version: the plugin doesn't treat it as the same recording. |
+| The artist is in the Library, the song isn't; not in the Library; no tags | Music Aurral doesn't have. Add it to the Library, or delete it yourself. |
 
 Turn on **Dry run** to see which files would fill which tracks. It logs them under `plugin:downloads-cleaner` in Aurral's log and changes nothing.
 

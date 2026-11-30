@@ -28,7 +28,7 @@
       "key": "deleteOwned",
       "label": "Delete files the Library already has",
       "type": "boolean",
-      "help": "Deletes files in the folder for Library tracks Aurral already has at the same quality or better: tagged, same album, length within 10 seconds. Files that fill or may fill a track stay. Try it with Dry run first."
+      "help": "Deletes files in the folder for Library tracks Aurral already has at the same quality or better, wherever they came from: tagged, same album, length within 10 seconds, checked with Aurral just before. Files that fill or may fill a track stay. Try it with Dry run first."
     },
     {
       "key": "runEvery",
@@ -47,6 +47,12 @@
       "label": "Dry run",
       "type": "boolean",
       "help": "Logs which files would fill which tracks, under plugin:downloads-cleaner in Aurral's log, without changing anything."
+    },
+    {
+      "key": "debugLog",
+      "label": "Debug logging",
+      "type": "boolean",
+      "help": "Off: each run logs what it did and one line counting why the files left in the folder stay. On: also logs the reason for each folder or file, as lines starting with Debug:."
     }
   ],
   "test": true,
