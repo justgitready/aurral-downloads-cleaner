@@ -44,8 +44,12 @@ const DEFAULT_MINUTES = 60;
 const MAX_MINUTES = 24 * 60;
 const DUE_SLACK_MS = 2 * 60_000;
 const LAST_RUN_FILE = "last-run.json";
-// How long a run spends reading the Library's tracks, when its saved copy is old.
-const LIBRARY_BUDGET_MS = 60_000;
+// A scheduled run reads the Library's tracks in the time it has left once its
+// other work is done, up to LIBRARY_MAX_MS, keeping LIBRARY_MARGIN_MS for what
+// follows. A menu run, which someone waits on, spends at most LIBRARY_MENU_MS.
+const LIBRARY_MAX_MS = 5 * 60_000;
+const LIBRARY_MARGIN_MS = 60_000;
+const LIBRARY_MENU_MS = 30_000;
 // Albums a run re-reads from Aurral before deleting files the Library has, one call each.
 const MAX_VERIFY_ALBUMS = 300;
 
@@ -629,6 +633,7 @@ async function run(input, scope) {
     const result = await runSteps(input, scope, mark, {
       waitMs: menu ? MENU_WAIT_MS : 0,
       deadline: started + (menu ? MENU_RUN_MS : SCHEDULED_RUN_MS),
+      menu,
     });
     result.files = Object.keys(await indexed(input.dataFolder, result.root)).length;
     result.next = await nextRunText(input);
@@ -645,7 +650,7 @@ async function runSteps(
   { settings, api: access, dataFolder, libraryFolder },
   scope,
   mark,
-  { waitMs = 0, deadline },
+  { waitMs = 0, deadline, menu = false },
 ) {
   const result = {
     matched: 0,
@@ -666,6 +671,30 @@ async function runSteps(
   const profile = profileOf(appSettings);
   const context = { api, state, settings, dataFolder, root, profile, libraryFolder };
   const left = () => deadline - Date.now();
+  // The Library's tracks, read once the run's own work is done, for deleting
+  // what the Library has and saying why the files left stay.
+  const readLibrary = async () => {
+    const budget = Math.max(0, Math.min(menu ? LIBRARY_MENU_MS : LIBRARY_MAX_MS, left() - LIBRARY_MARGIN_MS));
+    const copy = (context.libraryCopy = await library(api.read, dataFolder, budget));
+    mark(`library: ${copy.complete ? `${copy.entries.length} tracks${copy.added ? `, ${copy.added} new` : ""}` : `${copy.progress?.read ?? 0} read`}`);
+    const { speed } = copy;
+    if (speed.calls) {
+      const seconds = (ms) => `${(ms / 1000).toFixed(1)}s`;
+      const rate = `${speed.calls} ${speed.calls === 1 ? "call" : "calls"} to Aurral in ${seconds(speed.ms)}, ${Math.round(speed.ms / speed.calls).toLocaleString("en-US")} ms a call, ${Math.round(speed.tracks / Math.max(speed.ms / 1000, 0.001)).toLocaleString("en-US")} tracks a second`;
+      if (speed.kind === "full")
+        console.log(
+          copy.complete
+            ? `Read all ${copy.entries.length.toLocaleString("en-US")} of the Library's tracks: ${rate}. The plugin reads them in full again in a day, and checks for new ones each run.`
+            : `Read the Library's tracks: ${(copy.progress?.read ?? 0).toLocaleString("en-US")} of ${(copy.progress?.total ?? 0).toLocaleString("en-US")} so far, ${rate}. The next runs read the rest.`,
+        );
+      else (copy.added ? console.log : debugOf(settings))(`Checked the Library for tracks with new files: ${copy.added ?? 0} found, ${rate}`);
+    }
+    debugOf(settings)(
+      copy.complete
+        ? `Using the plugin's copy of the Library, read in full at ${new Date(copy.readAt).toISOString()}: ${copy.entries.length} tracks${copy.added == null ? "" : `, ${copy.added} with files added since the last run`}`
+        : `Reading the Library's tracks: ${copy.progress?.read ?? 0} of ${copy.progress?.total ?? "?"} so far${copy.entries ? "; the last complete copy serves until then" : ""}`,
+    );
+  };
   result.root = root;
 
   // A run Aurral stopped halfway may have left downloads paused, or an upgrade's swap undone.
@@ -686,13 +715,6 @@ async function runSteps(
     `folder: ${Object.keys(folder.files).length} files, ${folder.read} read${folder.complete ? "" : ", more next run"}`,
   );
   const jobList = await allJobs;
-  context.libraryCopy = await library(api.read, dataFolder, Math.max(0, Math.min(LIBRARY_BUDGET_MS, left() - WRAP_UP_MS)));
-  mark(`library: ${context.libraryCopy.entries ? context.libraryCopy.entries.length : "reading"}`);
-  debugOf(settings)(
-    context.libraryCopy.complete
-      ? `Using the plugin's copy of the Library from ${new Date(context.libraryCopy.readAt).toISOString()}, ${context.libraryCopy.entries.length} tracks`
-      : `Reading the Library's tracks: ${context.libraryCopy.progress?.read ?? 0} of ${context.libraryCopy.progress?.total ?? "?"} so far`,
-  );
   const byId = new Map(jobList.map((job) => [job.id, job]));
   if (state.placed.length) await confirm(context, { upgradesFinal: true, jobs: byId });
   pruneRejected(state, byId);
@@ -719,6 +741,7 @@ async function runSteps(
   mark("plan");
   const using = new Set(picks.map((pick) => pick.source));
   if (!picks.length) {
+    await readLibrary();
     await dropOwned(context, jobList, using);
     await sweepFolders(context, left());
     await explainLeft(context, jobList, using);
@@ -730,6 +753,7 @@ async function runSteps(
       result[pick.kind] += 1;
       console.log(`Dry run: would use ${pick.source} for ${pick.kind} track ${describe(pick.job)}`);
     }
+    await readLibrary();
     await dropOwned(context, jobList, using);
     await explainLeft(context, jobList, using);
     return result;
@@ -854,6 +878,7 @@ async function runSteps(
   }
   if (waitMs) mark("waiting for Aurral");
   await tidy(context);
+  await readLibrary();
   await dropOwned(context, jobList, using);
   await sweepFolders(context, left());
   await explainLeft(context, jobList, using);
