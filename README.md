@@ -154,6 +154,21 @@ Only confident matches are deleted: the file is tagged with the same title and a
 
 Folders left with no audio go, as with **Delete used files and duplicates**. Turn on **Dry run** first: the log lists what a run would delete, with the reasons.
 
+### Replace 16-bit FLAC with 24-bit FLAC
+
+Off at first. Aurral only upgrades tracks below your quality cutoff, and a 16-bit FLAC meets the default one, so a 24-bit FLAC of it in slskd's folder fills nothing. Turn this on to put it in the Library anyway, in place of the 16-bit file, for any Library track, including music from before Aurral.
+
+It takes the same confident matches as **Delete files the Library already has**: tagged, on the same album, within 10 seconds of the track's length, and a real 24-bit FLAC, not ALAC. It goes in like a cutoff-unmet upgrade: under the old file's name, with the old file waiting beside it, hidden, while Aurral rescans that album. Once Aurral rates the track 24-bit, the old file is deleted:
+
+```
+Put u1/Artist E - Album H/01 - Song H.flac in the Library for 24-bit upgrade track Artist E - Song H
+Scanning 1 album in the Library
+Aurral took u1/Artist E - Album H/01 - Song H.flac for Artist E - Song H
+Deleted the old Library file /music/Artist E/Album H/01 - Song H.flac for Artist E - Song H, replaced by 01 - Song H.flac
+```
+
+If Aurral doesn't take it, the old file goes back, and that file isn't tried for the track again. A run puts in up to 100, once its other work is done and while it has time to wait for the scan. Downloads are paused meanwhile, unless **Don't pause downloads** is on.
+
 ### Why files stay
 
 Each run ends with a line counting the files left in slskd's folder by why they stay, like:

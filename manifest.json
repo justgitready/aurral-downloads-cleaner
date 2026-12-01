@@ -31,6 +31,12 @@
       "help": "Deletes files in the folder for Library tracks Aurral already has at the same quality or better, wherever they came from: tagged, same album, length within 10 seconds, checked with Aurral just before. Files that fill or may fill a track stay. Try it with Dry run first."
     },
     {
+      "key": "hiresUpgrade",
+      "label": "Replace 16-bit FLAC with 24-bit FLAC",
+      "type": "boolean",
+      "help": "Puts a 24-bit FLAC from the folder in the Library in place of the Library's 16-bit FLAC of the same track, even when that meets your cutoff: tagged, same album, length within 10 seconds. The old file goes back if Aurral doesn't take the new one. Try Dry run first."
+    },
+    {
       "key": "runEvery",
       "label": "Run every (minutes)",
       "type": "number",

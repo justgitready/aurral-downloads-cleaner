@@ -133,6 +133,8 @@ const UPGRADE_CHECKS_MS = [0, 5000, 10_000, 15_000];
 const MENU_WAIT_MS = 60_000;
 // More changed albums than this get one whole-Library scan instead.
 const MAX_ALBUM_SCANS = 5;
+// 24-bit FLAC files a run puts in the Library in place of 16-bit FLAC.
+const MAX_HIRES_PER_RUN = 100;
 // A missing track Aurral hasn't taken by then was turned down, so its files stay.
 const GIVE_UP_MS = 2 * 86_400_000;
 const CUTOFF_UNMET = new Set(["upgrade", "below-floor"]);
@@ -236,6 +238,8 @@ const wasRejected = (state, job, relative, file) =>
 // Drops what's remembered for tracks that are gone or changed since.
 function pruneRejected(state, jobs) {
   for (const id of Object.keys(state.rejected)) {
+    // A Library track's 24-bit upgrade Aurral didn't take, which has no job.
+    if (id.startsWith("library:")) continue;
     const job = jobs.get(id) ?? jobs.get(Number(id));
     const kept = job
       ? state.rejected[id].filter((seen) => seen.tier === (job.qualityTier ?? null))
@@ -329,10 +333,15 @@ async function fileOf(api, job, entry) {
 async function confirm(context, { upgradesFinal = false, jobs = null } = {}) {
   const { api, state, dataFolder, root, settings } = context;
   if (!state.placed.length) return;
-  jobs ??= await jobsOf(api, state.placed.map((entry) => entry.jobId));
+  const withJobs = state.placed.filter((entry) => entry.kind !== "hires");
+  jobs ??= withJobs.length ? await jobsOf(api, withJobs.map((entry) => entry.jobId)) : new Map();
   const files = await indexed(dataFolder, root);
   const keep = [];
   for (const entry of state.placed) {
+    if (entry.kind === "hires") {
+      if (!(await confirmHires(context, entry, files, upgradesFinal))) keep.push(entry);
+      continue;
+    }
     const job = jobs.get(entry.jobId);
     const finalPath = await fileOf(api, job, entry);
     // An upgrade counts once Aurral has read the new file and its quality changed.
@@ -377,6 +386,141 @@ async function confirm(context, { upgradesFinal = false, jobs = null } = {}) {
   }
   state.placed = keep;
   await writeState(dataFolder, state);
+}
+
+// A 24-bit FLAC put in place of a Library track's 16-bit FLAC counts once
+// Aurral rates the track's file 24-bit, read from the album as Aurral has it.
+// Answers whether it's settled: taken, or with `final`, put back.
+async function confirmHires(context, entry, files, final) {
+  const { api, state, settings } = context;
+  const album = await albumNow(api.read, entry.albumId).catch(() => null);
+  const track = album?.find((each) => each.id === entry.trackId);
+  if (track?.tiers.includes("flac-hires")) {
+    console.log(`Aurral took ${entry.source} for ${entry.track}`);
+    if (entry.backup) {
+      await dropBackup(entry.backup);
+      console.log(`Deleted the old Library file ${entry.finalPath} for ${entry.track}, replaced by ${path.basename(entry.target)}`);
+    }
+    if (settings.clean === true && files[entry.source])
+      state.cleanup.push({ source: entry.source, file: files[entry.source], at: Date.now() });
+    return true;
+  }
+  if (!final) return false;
+  await undoReplace(entry);
+  reject(state, { ...entry, jobId: `library:${entry.trackId}` }, files);
+  console.warn(`Put back the old file for ${entry.track}: Aurral didn't take ${entry.source}`);
+  return true;
+}
+
+// The 24-bit FLAC files in the folder for Library tracks whose best file is
+// a 16-bit FLAC, one for each track: tagged, on the same album, within 10
+// seconds of its length, and not one Aurral turned down for it before.
+function hiresPicks({ state }, reasons, files) {
+  const busy = new Set(state.placed.map((entry) => entry.trackId).filter(Boolean));
+  const picks = new Map();
+  for (const [relative, reason] of reasons) {
+    if (reason.key !== "better" && reason.key !== "betterUnlisted") continue;
+    const file = files[relative];
+    if (file.tier !== "flac-hires" || reason.libraryTier !== "flac-standard") continue;
+    if (!file.tagged || !file.album || !file.durationMs || !reason.entry.durationMs) continue;
+    const id = reason.entry.id;
+    const turnedDown = (state.rejected[`library:${id}`] ?? []).some(
+      (seen) => seen.source === relative && seen.size === file.size && seen.mtimeMs === file.mtimeMs,
+    );
+    if (turnedDown || busy.has(id) || picks.has(id)) continue;
+    picks.set(id, { relative, file, entry: reason.entry });
+  }
+  return [...picks.values()];
+}
+
+// Puts 24-bit FLAC files from the folder in the Library in place of the
+// Library's 16-bit FLAC of the same tracks, as cutoff-unmet upgrades go in:
+// the old file waits beside the new one, hidden, until Aurral has read the
+// new one, and goes back if Aurral doesn't take it. Downloads are paused
+// while files go in and the albums are scanned, unless set not to be.
+async function upgradeHires(context, jobList, using, left) {
+  const { api, state, settings, root, dataFolder, libraryFolder } = context;
+  if (settings.hiresUpgrade !== true) return;
+  const reasons = await reasonsFor(context, jobList, using);
+  if (!reasons) return;
+  const picks = hiresPicks(context, reasons, context.files).slice(0, MAX_HIRES_PER_RUN);
+  if (!picks.length) return;
+  const track = (pick) => `${pick.entry.artist} - ${pick.entry.title}`;
+  if (settings.dryRun === true) {
+    for (const pick of picks) say(settings, `Put ${pick.relative} in the Library for 24-bit upgrade track ${track(pick)}`);
+    return;
+  }
+  // A swap waits for Aurral's scan, so it's left for a run with the time.
+  if (left() < SCAN_WAIT_MS + 60_000) {
+    console.log(`${plural(picks.length, "24-bit FLAC file")} can replace the Library's 16-bit FLAC; the next run puts them in`);
+    return;
+  }
+  const pause = settings.keepDownloading !== true && !(await api.worker()).paused;
+  if (pause) {
+    state.pausedByPlugin = true;
+    await writeState(dataFolder, state);
+    await api.pause(true);
+    console.log("Paused Aurral's downloads");
+  }
+  try {
+    const how = { linked: 0, copied: 0 };
+    const changed = [];
+    for (const pick of picks) {
+      if (left() < SCAN_WAIT_MS + 30_000) break;
+      const paths = (await api.read(`/library/tracks/${encodeURIComponent(pick.entry.id)}/files`).catch(() => null))?.paths ?? [];
+      const finalPath = paths
+        .map((each) => path.resolve(each))
+        .find((each) => each.toLowerCase().endsWith(".flac") && inside(libraryFolder, path.relative(libraryFolder, each)));
+      const source = inside(root, pick.relative);
+      if (!finalPath || !source || !(await exists(finalPath)) || !(await exists(source))) continue;
+      if (await sameContent(source, finalPath)) continue;
+      try {
+        // Saved before the swap, so the next run puts the old file back if this one is stopped.
+        state.swap = { finalPath, target: replacementOf(finalPath, source), backup: backupOf(finalPath) };
+        await writeState(dataFolder, state);
+        const swapped = await replaceFile({ finalPath, source });
+        how[swapped.how] += 1;
+        state.placed.push({
+          kind: "hires",
+          trackId: pick.entry.id,
+          albumId: pick.entry.albumId,
+          track: track(pick),
+          source: pick.relative,
+          tier: "flac-hires",
+          fromTier: "flac-standard",
+          finalPath,
+          target: swapped.target,
+          backup: swapped.backup,
+          at: Date.now(),
+        });
+        console.log(`Put ${pick.relative} in the Library for 24-bit upgrade track ${track(pick)}`);
+        changed.push(pick.entry.albumId);
+      } catch (error) {
+        console.warn(`Couldn't use ${pick.relative} for ${track(pick)}: ${error.message}`);
+      }
+      state.swap = null;
+      await writeState(dataFolder, state);
+    }
+    if (how.linked || how.copied) console.log(`Hard linked ${how.linked} and copied ${how.copied} files into the Library`);
+    if (!changed.length) return;
+    const scanWait = Math.max(0, Math.min(SCAN_WAIT_MS, left() - 30_000));
+    if (!(await api.scanned(await scanChanged(api, changed), scanWait)))
+      console.warn(`Aurral's Library scan didn't finish in ${Math.round(scanWait / 1000)}s; the next run checks the 24-bit upgrades`);
+    for (const wait of UPGRADE_CHECKS_MS) {
+      if (left() < wait + 15_000) break;
+      await sleep(wait);
+      await confirm(context);
+      if (!state.placed.some((entry) => entry.kind === "hires")) break;
+    }
+    if (left() > 15_000) await confirm(context, { upgradesFinal: true });
+  } finally {
+    if (state.pausedByPlugin) {
+      await api.pause(false);
+      state.pausedByPlugin = false;
+      await writeState(dataFolder, state);
+      console.log("Resumed Aurral's downloads");
+    }
+  }
 }
 
 // An upgrade's swap that a stopped run left halfway: the old file goes back.
@@ -749,6 +893,7 @@ async function runSteps(
   const using = new Set(picks.map((pick) => pick.source));
   if (!picks.length) {
     await readLibrary();
+    await upgradeHires(context, jobList, using, left);
     await dropOwned(context, jobList, using);
     await sweepFolders(context, left());
     await explainLeft(context, jobList, using);
@@ -765,6 +910,7 @@ async function runSteps(
     if (picks.length > MAX_PLACED_PER_RUN) say(settings, `Placed ${MAX_PLACED_PER_RUN} files; the next run places the rest`);
     if (pause) say(settings, "Resumed Aurral's downloads");
     await readLibrary();
+    await upgradeHires(context, jobList, using, left);
     await dropOwned(context, jobList, using);
     await sweepFolders(context, left());
     await explainLeft(context, jobList, using);
@@ -896,6 +1042,7 @@ async function runSteps(
   if (waitMs) mark("waiting for Aurral");
   await tidy(context);
   await readLibrary();
+  await upgradeHires(context, jobList, using, left);
   await dropOwned(context, jobList, using);
   await sweepFolders(context, left());
   await explainLeft(context, jobList, using);
