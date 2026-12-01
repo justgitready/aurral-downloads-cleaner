@@ -58,7 +58,7 @@
       "key": "debugLog",
       "label": "Debug logging",
       "type": "boolean",
-      "help": "Off: each run logs what it did and a count of why the files left in the folder stay, one line for each reason. On: also logs the reason for each folder or file, as lines starting with Debug:."
+      "help": "Off: each run logs what it did and how many files stay for each reason. On: also logs every file left, under its reason, as lines starting with Debug:. That is a line per file every run, so don't leave it on: the paths are in kept-files.txt anyway."
     }
   ],
   "test": true,

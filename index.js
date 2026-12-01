@@ -4,7 +4,8 @@ import path from "node:path";
 import { aurral, usage } from "./lib/aurral.js";
 import { clean, dropRedundant, sweep } from "./lib/clean.js";
 import { findSlskdFolder } from "./lib/folder.js";
-import { bestTier, details, explainAll, summary } from "./lib/explain.js";
+import { log, sentence, warn } from "./lib/log.js";
+import { bestTier, details, explainAll, keptFiles, summary } from "./lib/explain.js";
 import { albumNow, lookUp } from "./lib/library.js";
 import { acceptable, candidates, comparableTier, lookupOf, noBetter, profileOf, qualityName, rank } from "./lib/match.js";
 import {
@@ -53,11 +54,13 @@ const LIBRARY_MARGIN_MS = 60_000;
 const LIBRARY_MENU_MS = 30_000;
 // Albums a run re-reads from Aurral before deleting files the Library has, one call each.
 const MAX_VERIFY_ALBUMS = 300;
+// Where each run writes the paths of the files left in slskd's folder, by reason.
+const KEPT_FILE = "kept-files.txt";
 
 // Lines only written with Debug logging on. Aurral's plugin log has no debug
 // level, so they're info lines that start with "Debug:".
 const debugOf = (settings) =>
-  settings.debugLog === true ? (...args) => console.log("Debug:", ...args) : () => {};
+  settings.debugLog === true ? (message) => console.log(`Debug: ${sentence(message)}`) : () => {};
 // A debug line about what a run did, after "Dry run: " when it only would have.
 const debugDone = (settings) => {
   const debug = debugOf(settings);
@@ -66,7 +69,7 @@ const debugDone = (settings) => {
 
 // A run with Dry run on writes the lines a run without it would, each after
 // "Dry run: ", and changes nothing.
-const say = (settings, message) => console.log(settings.dryRun === true ? `Dry run: ${message}` : message);
+const say = (settings, message) => log(settings.dryRun === true ? `Dry run: ${message}` : message);
 
 // The run interval in minutes. Aurral saves settings without asking the
 // plugin, so a value off the 15-minute steps is turned down here, where every
@@ -189,8 +192,8 @@ async function folderOf(api, settings, appSettings, { writable = false } = {}) {
   });
   if (found)
     await api.saveOwnSettings(PLUGIN_ID, { folder: root }).then(
-      () => console.log(`Using ${root}, the folder slskd reports, and saved it on the plugin's page`),
-      (error) => console.warn(`Couldn't save ${root} on the plugin's page: ${error.message}`),
+      () => log(`Using ${root}, the folder slskd reports, and saved it on the plugin's page`),
+      (error) => warn(`Couldn't save ${root} on the plugin's page: ${error.message}`),
     );
   return { root, found };
 }
@@ -350,15 +353,15 @@ async function confirm(context, { upgradesFinal = false, jobs = null } = {}) {
       (entry.kind === "missing" ||
         (finalPath === entry.target && job.qualityTier !== entry.fromTier));
     if (taken) {
-      console.log(`Aurral took ${entry.source} for ${entry.track}`);
+      log(`Aurral took ${entry.source} for ${entry.track}`);
       // Aurral used another Library file for the track, so the one the plugin put there goes.
       if (entry.placedFile && finalPath !== entry.target) {
         await fs.rm(entry.target, { force: true });
-        console.log(`Deleted ${entry.target}: Aurral used ${finalPath} for ${entry.track}`);
+        log(`Deleted ${entry.target}: Aurral used ${finalPath} for ${entry.track}`);
       }
       if (entry.backup) {
         await dropBackup(entry.backup);
-        console.log(`Deleted the old Library file ${entry.finalPath} for ${entry.track}, replaced by ${path.basename(entry.target)}`);
+        log(`Deleted the old Library file ${entry.finalPath} for ${entry.track}, replaced by ${path.basename(entry.target)}`);
       }
       if (entry.kind === "upgrade")
         for (const other of jobs.values())
@@ -371,7 +374,7 @@ async function confirm(context, { upgradesFinal = false, jobs = null } = {}) {
     if (entry.kind === "upgrade" && upgradesFinal) {
       await undoReplace(entry);
       reject(state, entry, files);
-      console.warn(`Put back the old file for ${entry.track}: Aurral didn't take ${entry.source}`);
+      warn(`Put back the old file for ${entry.track}: Aurral didn't take ${entry.source}`);
       continue;
     }
     if (
@@ -379,7 +382,7 @@ async function confirm(context, { upgradesFinal = false, jobs = null } = {}) {
       (!job || job.status === "failed" || Date.now() - entry.at > GIVE_UP_MS)
     ) {
       reject(state, entry, files);
-      console.warn(`Aurral didn't take ${entry.source} for ${entry.track}, so its files stay`);
+      warn(`Aurral didn't take ${entry.source} for ${entry.track}, so its files stay`);
       continue;
     }
     keep.push(entry);
@@ -396,10 +399,10 @@ async function confirmHires(context, entry, files, final) {
   const album = await albumNow(api.read, entry.albumId).catch(() => null);
   const track = album?.find((each) => each.id === entry.trackId);
   if (track?.tiers.includes("flac-hires")) {
-    console.log(`Aurral took ${entry.source} for ${entry.track}`);
+    log(`Aurral took ${entry.source} for ${entry.track}`);
     if (entry.backup) {
       await dropBackup(entry.backup);
-      console.log(`Deleted the old Library file ${entry.finalPath} for ${entry.track}, replaced by ${path.basename(entry.target)}`);
+      log(`Deleted the old Library file ${entry.finalPath} for ${entry.track}, replaced by ${path.basename(entry.target)}`);
     }
     if (settings.clean === true && files[entry.source])
       state.cleanup.push({ source: entry.source, file: files[entry.source], at: Date.now() });
@@ -408,7 +411,7 @@ async function confirmHires(context, entry, files, final) {
   if (!final) return false;
   await undoReplace(entry);
   reject(state, { ...entry, jobId: `library:${entry.trackId}` }, files);
-  console.warn(`Put back the old file for ${entry.track}: Aurral didn't take ${entry.source}`);
+  warn(`Put back the old file for ${entry.track}: Aurral didn't take ${entry.source}`);
   return true;
 }
 
@@ -452,7 +455,7 @@ async function upgradeHires(context, jobList, using, left) {
   }
   // A swap waits for Aurral's scan, so it's left for a run with the time.
   if (left() < SCAN_WAIT_MS + 60_000) {
-    console.log(`${plural(picks.length, "24-bit FLAC file")} can replace the Library's 16-bit FLAC; the next run puts them in`);
+    log(`${plural(picks.length, "24-bit FLAC file")} can replace the Library's 16-bit FLAC; the next run puts them in`);
     return;
   }
   const pause = settings.keepDownloading !== true && !(await api.worker()).paused;
@@ -460,7 +463,7 @@ async function upgradeHires(context, jobList, using, left) {
     state.pausedByPlugin = true;
     await writeState(dataFolder, state);
     await api.pause(true);
-    console.log("Paused Aurral's downloads");
+    log("Paused Aurral's downloads");
   }
   try {
     const how = { linked: 0, copied: 0 };
@@ -493,19 +496,19 @@ async function upgradeHires(context, jobList, using, left) {
           backup: swapped.backup,
           at: Date.now(),
         });
-        console.log(`Put ${pick.relative} in the Library for 24-bit upgrade track ${track(pick)}`);
+        log(`Put ${pick.relative} in the Library for 24-bit upgrade track ${track(pick)}`);
         changed.push(pick.entry.albumId);
       } catch (error) {
-        console.warn(`Couldn't use ${pick.relative} for ${track(pick)}: ${error.message}`);
+        warn(`Couldn't use ${pick.relative} for ${track(pick)}: ${error.message}`);
       }
       state.swap = null;
       await writeState(dataFolder, state);
     }
-    if (how.linked || how.copied) console.log(`Hard linked ${how.linked} and copied ${how.copied} files into the Library`);
+    if (how.linked || how.copied) log(`Hard linked ${how.linked} and copied ${how.copied} files into the Library`);
     if (!changed.length) return;
     const scanWait = Math.max(0, Math.min(SCAN_WAIT_MS, left() - 30_000));
     if (!(await api.scanned(await scanChanged(api, changed), scanWait)))
-      console.warn(`Aurral's Library scan didn't finish in ${Math.round(scanWait / 1000)}s; the next run checks the 24-bit upgrades`);
+      warn(`Aurral's Library scan didn't finish in ${Math.round(scanWait / 1000)}s; the next run checks the 24-bit upgrades`);
     for (const wait of UPGRADE_CHECKS_MS) {
       if (left() < wait + 15_000) break;
       await sleep(wait);
@@ -518,7 +521,7 @@ async function upgradeHires(context, jobList, using, left) {
       await api.pause(false);
       state.pausedByPlugin = false;
       await writeState(dataFolder, state);
-      console.log("Resumed Aurral's downloads");
+      log("Resumed Aurral's downloads");
     }
   }
 }
@@ -526,8 +529,8 @@ async function upgradeHires(context, jobList, using, left) {
 // An upgrade's swap that a stopped run left halfway: the old file goes back.
 async function finishSwap(state, dataFolder) {
   if (!state.swap) return;
-  if (await undoReplace(state.swap).catch((error) => console.warn(`Couldn't put back ${state.swap.finalPath}: ${error.message}`)))
-    console.log(`Put back ${state.swap.finalPath}, which the last run was replacing when Aurral stopped it`);
+  if (await undoReplace(state.swap).catch((error) => warn(`Couldn't put back ${state.swap.finalPath}: ${error.message}`)))
+    log(`Put back ${state.swap.finalPath}, which the last run was replacing when Aurral stopped it`);
   state.swap = null;
   await writeState(dataFolder, state);
 }
@@ -560,7 +563,7 @@ async function tidy(context, jobList = null) {
     if (waiting && Date.now() - entry.at < GIVE_UP_MS) left.push(entry);
   }
   if (left.length)
-    console.log(`Left copies of ${left.length} used files in the folder for now: Aurral may still need them`);
+    log(`Left copies of ${left.length} used files in the folder for now: Aurral may still need them`);
   state.cleanup = left;
   await writeState(dataFolder, state);
 }
@@ -634,7 +637,7 @@ async function ownedInLibrary(context, reasons) {
   const overlap = [root, libraryFolder].every(Boolean) &&
     (inside(libraryFolder, path.relative(libraryFolder, root)) || inside(root, path.relative(root, libraryFolder)) || path.resolve(root) === path.resolve(libraryFolder));
   if (overlap) {
-    console.warn(`Not deleting files the Library has in ${root}: it's the Library folder, or inside it, so they may be the Library's own files`);
+    warn(`Not deleting files the Library has in ${root}: it's the Library folder, or inside it, so they may be the Library's own files`);
     return [];
   }
   const byAlbum = new Map();
@@ -685,16 +688,23 @@ async function reasonsFor(context, jobList, using) {
 }
 
 // Logs why the files left in the folder stay: the count for each reason, and
-// with Debug logging, each folder or file.
+// with Debug logging, each file under its reason. Writes the same files'
+// paths, by reason, to kept-files.txt in the plugin's data folder.
 async function explainLeft(context, jobList, using) {
-  const { settings, libraryCopy } = context;
+  const { settings, libraryCopy, dataFolder, root } = context;
   if (!libraryCopy) return;
   const reasons = await reasonsFor(context, jobList, using);
+  const file = path.join(dataFolder, KEPT_FILE);
+  await fs.writeFile(`${file}.tmp`, keptFiles(reasons, root)).then(() => fs.rename(`${file}.tmp`, file)).catch((error) => warn(`Couldn't write ${file}: ${error.message}`));
   if (!reasons.size) return;
   for (const line of summary(reasons)) say(settings, line);
-  if (settings.debugLog !== true) say(settings, "Turn on Debug logging to see why each folder or file stays.");
+  if (settings.debugLog !== true) {
+    say(settings, `Turn on Debug logging to see each file under its reason in the log. Each file's path, by reason, is also in ${file}`);
+    return;
+  }
   const debug = debugDone(settings);
   for (const line of details(reasons)) debug(line);
+  log(`Debug logging is on: each run logs a line for every file left in slskd's folder, ${counted(reasons.size, "line")} this run, which grows with the folder. Turn it off once you've looked; the paths stay in ${file}`);
 }
 
 async function dropOwned(context, jobList, exclude = new Set()) {
@@ -740,7 +750,7 @@ async function albumsOf(api, picks, jobs) {
       if (id) albums.set(job.id, id);
     }
   } catch (error) {
-    console.warn(`Couldn't look up Library albums, so the whole Library is scanned: ${error.message}`);
+    warn(`Couldn't look up Library albums, so the whole Library is scanned: ${error.message}`);
   }
   return albums;
 }
@@ -750,7 +760,7 @@ async function albumsOf(api, picks, jobs) {
 // only changed files, and is one scan to follow instead of many.
 async function scanChanged(api, albumIds) {
   if (albumIds.includes(null) || new Set(albumIds).size > MAX_ALBUM_SCANS) {
-    console.log("Scanning the Library for the changed files");
+    log("Scanning the Library for the changed files");
     return [await api.scan()];
   }
   const jobs = [];
@@ -760,7 +770,7 @@ async function scanChanged(api, albumIds) {
     jobs.push(jobId);
   }
   const count = new Set(albumIds).size;
-  console.log(`Scanning ${count === 1 ? "1 album" : `${count} albums`} in the Library`);
+  log(`Scanning ${count === 1 ? "1 album" : `${count} albums`} in the Library`);
   return [...new Set(jobs)];
 }
 
@@ -788,10 +798,10 @@ async function run(input, scope) {
       (relative) => !result.gone?.has(path.join(result.root, relative)),
     ).length;
     result.next = await nextRunText(input);
-    console.log(`${remaining(scope, result)} ${result.next}`);
+    log(`${remaining(scope, result)} ${result.next}`);
     return result;
   } finally {
-    console.log(
+    log(
       `Run took ${Math.round((Date.now() - started) / 1000)}s (${steps.join(", ")}) and ${usage.calls - calls} calls to Aurral`,
     );
   }
@@ -836,10 +846,10 @@ async function runSteps(
       `${counted(calls)} ${calls === 1 ? "call" : "calls"} to Aurral in ${(ms / 1000).toFixed(1)}s, ${counted(Math.round(ms / calls))} ms a call`;
     mark(`library: ${albums.done}/${albums.total} albums looked up`);
     if (speed.new.calls && copy.added != null)
-      (copy.added ? console.log : debugOf(settings))(`Checked the Library for tracks with new files: ${counted(copy.added)} found, ${rate(speed.new)}`);
+      (copy.added ? log : debugOf(settings))(`Checked the Library for tracks with new files: ${counted(copy.added)} found, ${rate(speed.new)}`);
     if (speed.lookups.calls) {
       const left = albums.total - albums.done;
-      console.log(
+      log(
         `Looked up ${counted(speed.lookups.albums)} ${speed.lookups.albums === 1 ? "album" : "albums"}${speed.lookups.artists ? ` and ${counted(speed.lookups.artists)} ${speed.lookups.artists === 1 ? "artist" : "artists"}` : ""} from slskd's downloads folder in the Library, ${rate(speed.lookups)}. ${left ? `${counted(albums.done)} of the folder's ${counted(albums.total)} albums are looked up; the next runs look up the other ${counted(left)}.` : albums.total === 1 ? "The folder's one album is looked up." : `All ${counted(albums.total)} of the folder's albums are looked up.`}`,
       );
     }
@@ -854,7 +864,7 @@ async function runSteps(
     await api.pause(false);
     state.pausedByPlugin = false;
     await writeState(dataFolder, state);
-    console.log("Resumed Aurral's downloads, which the last run left paused when Aurral stopped it");
+    log("Resumed Aurral's downloads, which the last run left paused when Aurral stopped it");
   }
   await finishSwap(state, dataFolder);
   // Aurral builds its job list while the folder is checked. That one list
@@ -930,7 +940,7 @@ async function runSteps(
     state.pausedByPlugin = true;
     await writeState(dataFolder, state);
     await api.pause(true);
-    console.log("Paused Aurral's downloads");
+    log("Paused Aurral's downloads");
   }
   try {
     // Now that nothing moves, each track must still be what it was when the plan was made.
@@ -942,11 +952,11 @@ async function runSteps(
     const changed = [];
     for (const pick of picks) {
       if (mine.size >= MAX_PLACED_PER_RUN) {
-        console.log(`Placed ${MAX_PLACED_PER_RUN} files; the next run places the rest`);
+        log(`Placed ${MAX_PLACED_PER_RUN} files; the next run places the rest`);
         break;
       }
       if (left() < WRAP_UP_MS) {
-        console.log(`Placed ${mine.size} files before the run's time ran out; the next run places the rest`);
+        log(`Placed ${mine.size} files before the run's time ran out; the next run places the rest`);
         break;
       }
       const job = now.get(pick.job.id);
@@ -993,12 +1003,12 @@ async function runSteps(
           Object.assign(entry, { finalPath, fromTier: job.qualityTier ?? null, target: swapped.target, backup: swapped.backup });
         }
       } catch (error) {
-        console.warn(`Couldn't use ${pick.source} for ${entry.track}: ${error.message}`);
+        warn(`Couldn't use ${pick.source} for ${entry.track}: ${error.message}`);
         state.swap = null;
         await writeState(dataFolder, state);
         continue;
       }
-      console.log(`Put ${pick.source} in the Library for ${pick.kind} track ${entry.track}`);
+      log(`Put ${pick.source} in the Library for ${pick.kind} track ${entry.track}`);
       state.placed.push(entry);
       state.swap = null;
       await writeState(dataFolder, state);
@@ -1007,13 +1017,13 @@ async function runSteps(
       if (pick.kind === "upgrade") changed.push(albums.get(job.id) ?? null);
     }
     if (how.linked || how.copied)
-      console.log(`Hard linked ${how.linked} and copied ${how.copied} files into the Library`);
+      log(`Hard linked ${how.linked} and copied ${how.copied} files into the Library`);
     mark(`placing ${mine.size}`);
     // Aurral reads the new files' quality, and moves an upgraded track to its new file.
     if (state.placed.some((entry) => entry.kind === "upgrade")) {
       const scanWait = Math.max(0, Math.min(SCAN_WAIT_MS, left() - 30_000));
       if (!(await api.scanned(await scanChanged(api, changed), scanWait)))
-        console.warn(`Aurral's Library scan didn't finish in ${Math.round(scanWait / 1000)}s; the next run checks the upgrades`);
+        warn(`Aurral's Library scan didn't finish in ${Math.round(scanWait / 1000)}s; the next run checks the upgrades`);
       // Aurral moves upgraded tracks to their new files as the scan ends, so
       // a few checks spaced out are enough, each reading Aurral's done list.
       for (const pause of UPGRADE_CHECKS_MS) {
@@ -1030,7 +1040,7 @@ async function runSteps(
       await api.pause(false);
       state.pausedByPlugin = false;
       await writeState(dataFolder, state);
-      console.log("Resumed Aurral's downloads");
+      log("Resumed Aurral's downloads");
     }
   }
   // The retried tracks find their files as Aurral's downloads pick them up
@@ -1150,7 +1160,7 @@ const fromMenu =
   async (input) => {
     const scope = all ? null : scopeOf(target, input);
     const message = fit(report(scope, await exclusive(() => run(input, scope))));
-    console.log(message);
+    log(message);
     return { message };
   };
 

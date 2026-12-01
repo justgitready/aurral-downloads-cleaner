@@ -143,7 +143,7 @@ This covers the whole Library, not only the tracks Aurral downloaded: music you 
 
 A scheduled run looks albums up once its own work is done, in the time it has left, up to 5 minutes, and the next runs carry on. A menu run spends at most 30 seconds on it. Until an album is looked up, its files stay, as "not looked up in the Library yet". Each run logs how fast Aurral answered, like `Looked up 300 albums and 40 artists from slskd's downloads folder in the Library, 341 calls to Aurral in 290.4s, 852 ms a call. 300 of the folder's 1,982 albums are looked up; the next runs look up the other 1,682.`
 
-Just before deleting, it asks Aurral for the album again, so a file stays if the Library's copy has since gone or got worse. It doesn't delete anything this way when slskd's folder is the Library folder, or inside it. Each one is logged with the reason, like `Deleted usertwo/Album X/01 Song One.mp3 (483 KB): the Library has Artist A - Song One on Album X as flac-standard, better than this mp3-320`.
+Just before deleting, it asks Aurral for the album again, so a file stays if the Library's copy has since gone or got worse. It doesn't delete anything this way when slskd's folder is the Library folder, or inside it. Each one is logged with the reason, like `Deleted usertwo/Album X/01 Song One.mp3 (483 KB): the Library has Artist A - Song One on Album X as flac-standard, better than this mp3-320.`.
 
 Only confident matches are deleted: the file is tagged with the same title and artist, or MusicBrainz recording, on the same album, within 10 seconds of the track's length. Aurral has the Library's file, and both qualities are known and in your profile. The same album means the same title, ignoring punctuation, case, and anything in brackets, or the same MusicBrainz release. An album tag that's cut off, like `Amazing Day - The Very Best` for `Amazing Day: The Very Best of Bill Sims`, counts when it's at least 15 characters and most of the title, and the file's folder name, its track and disc number, or most of the other files in its folder confirm the album.
 
@@ -177,13 +177,50 @@ Each run ends by counting the files left in slskd's folder, one line for each re
 
 ```
 Kept 3,412 audio files in slskd's downloads folder:
-  1,870: not in the Library
-  640: the Library has the song as good or better on another album (Delete files the Library already has is off)
-  512: the Library has them as good or better (Delete files the Library already has is off)
-  ...
+1,870 files: Not in the Library.
+640 files: The Library has the song as good or better on another album, and Delete files the Library already has is off.
+512 files: The Library has them as good or better, and Delete files the Library already has is off.
+...
 ```
 
-Turn on **Debug logging** to also see each folder or file and its reason, as lines starting with `Debug:`, like `Debug: Kept u2/Artist C - Best Of/01 - Song A.mp3: the Library has Artist C - Song A on Album Z, not on Best Of`. A folder whose files all stay for the same reason gets one line. Leave it off to keep Aurral's log short.
+#### The files for each reason
+
+Each run also writes the full path of every file left, grouped by reason, to `kept-files.txt` in the plugin's data folder: `plugin-data/downloads-cleaner/` in Aurral's data folder. Each reason starts with `## `, its tag, and its count, followed by its files' paths, one a line, and an empty line before the next reason:
+
+```
+# Audio files left in slskd's downloads folder, by why they stay, from the run at 2026-12-01T10:00:00.000Z.
+# Each reason starts with "## <tag>: <reason> (<count>)", followed by the full paths of its files, one a line.
+
+## other-album: The Library has the song on another album, but not as good, not the same length or version, or one of them is live (360 files)
+/downloads/slskd/user/Journey - Greatest Hits/07 - Open Arms.flac
+...
+
+## artist-only: The artist is in the Library, but the song isn't (246 files)
+...
+```
+
+To pick out one reason's files, like the ones not in the Library:
+
+```sh
+awk '/^## /{on = ($2 == "not-in-library:")} on && /^\//' kept-files.txt
+```
+
+The paths are as Aurral sees them, like `/downloads/slskd/…` inside its container. A script on another machine has to swap the start of each path for where that folder is there.
+
+The tags are: `recent`, `placed`, `downloading`, `fills`, `pending`, `owned`, `owned-off`, `owned-unsure`, `better`, `better-unlisted`, `library-unrated`, `unranked`, `other-album-owned`, `other-album-off`, `other-album`, `album-cut`, `length`, `artist-only`, `untagged`, and `not-in-library`. They don't change between versions, even when the wording does.
+
+#### Debug logging
+
+Turn on **Debug logging** to see the same groups in Aurral's log: each reason's header, then a line for each of its files, by its path in slskd's folder, saying why it stays, like:
+
+```
+Debug: The Library has the song on another album, but not as good, not the same length or version, or one of them is live (360 files), tagged other-album in kept-files.txt:
+Debug: u2/Artist C - Live at Wembley/01 - Song A.mp3: The Library has Artist C - Song A on Album Z, not on Live at Wembley, and this file is from a live album.
+```
+
+For scripts, use `kept-files.txt`, which has the full paths.
+
+Don't leave Debug logging on. It writes a line for every file left in slskd's folder on every run, so with a big folder and hourly runs, Aurral's log grows fast. While it's on, each run says so. `kept-files.txt` has the paths without it.
 
 The reasons:
 
