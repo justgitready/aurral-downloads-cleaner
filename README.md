@@ -145,7 +145,9 @@ A scheduled run looks albums up once its own work is done, in the time it has le
 
 Just before deleting, it asks Aurral for the album again, so a file stays if the Library's copy has since gone or got worse. It doesn't delete anything this way when slskd's folder is the Library folder, or inside it. Each one is logged with the reason, like `Deleted usertwo/Album X/01 Song One.mp3 (483 KB): the Library has Artist A - Song One on Album X as flac-standard, better than this mp3-320`.
 
-Only confident matches are deleted: the file is tagged with the same title and artist, or MusicBrainz recording, on the same album, within 10 seconds of the track's length. Aurral has the Library's file, and both qualities are known and in your profile. The same album means the same title, ignoring punctuation, case, and anything in brackets, or the same MusicBrainz release. An album tag that's cut off, like `Amazing Day - The Very Best` for `Amazing Day: The Very Best of Bill Sims`, counts when it's at least 15 characters and most of the title, and the file's folder name, its track and disc number, or most of the other files in its folder confirm the album. A file stays if:
+Only confident matches are deleted: the file is tagged with the same title and artist, or MusicBrainz recording, on the same album, within 10 seconds of the track's length. Aurral has the Library's file, and both qualities are known and in your profile. The same album means the same title, ignoring punctuation, case, and anything in brackets, or the same MusicBrainz release. An album tag that's cut off, like `Amazing Day - The Very Best` for `Amazing Day: The Very Best of Bill Sims`, counts when it's at least 15 characters and most of the title, and the file's folder name, its track and disc number, or most of the other files in its folder confirm the album.
+
+slskd searches for songs, not albums, so a download is often the Library's song from a compilation, a deluxe edition, or another release. Such a file is deleted too when it's tagged with the same artist and title as the Library's track on the other album, within 10 seconds of its length, and the Library's copy is the same quality or better. Titles may differ by brackets, like `(Remastered 2011)`, but not by ones naming another version, like `(Live)`, `(Remix)`, `(Acoustic)`, or `(Radio Edit)`. A live album's track never counts as a studio album's, or the other way round, even with the same title and length: an album whose title says Live, Alive, Unplugged, In Concert, Concert, On Stage, or Bootleg is taken as live, on either side. Two live albums are different concerts, so they don't count either. A studio album with such a word in its title, like `Long Live Rock`, keeps its files. A file stays if:
 
 - it's better than the Library's file
 - it's also the track of a job that isn't done yet, like a missing track, one Aurral is downloading or holding for review, or one the plugin is using
@@ -171,10 +173,14 @@ If Aurral doesn't take it, the old file goes back, and that file isn't tried for
 
 ### Why files stay
 
-Each run ends with a line counting the files left in slskd's folder by why they stay, like:
+Each run ends by counting the files left in slskd's folder, one line for each reason they stay, most first, like:
 
 ```
-Kept 3,412 audio files in slskd's downloads folder. Not in the Library: 1,870; the Library has the song on another album: 640; the Library has them as good or better (Delete files the Library already has is off): 512; ...
+Kept 3,412 audio files in slskd's downloads folder:
+  1,870: not in the Library
+  640: the Library has the song as good or better on another album (Delete files the Library already has is off)
+  512: the Library has them as good or better (Delete files the Library already has is off)
+  ...
 ```
 
 Turn on **Debug logging** to also see each folder or file and its reason, as lines starting with `Debug:`, like `Debug: Kept u2/Artist C - Best Of/01 - Song A.mp3: the Library has Artist C - Song A on Album Z, not on Best Of`. A folder whose files all stay for the same reason gets one line. Leave it off to keep Aurral's log short.
@@ -186,12 +192,12 @@ The reasons:
 | Changed in the last 30 minutes, handed to Aurral, or the track of a download Aurral hasn't finished | Nothing: a later run looks again. |
 | Not looked up in the Library yet | Nothing: the next runs look its album up. |
 | Fill missing or cutoff-unmet tracks | A later run places them, unless Aurral turned them down. |
-| The Library has them as good or better | Turn on **Delete files the Library already has**. |
+| The Library has them as good or better, on the same album or another | Turn on **Delete files the Library already has**. |
 | The Library seems to have them, but tags, album, or length are missing | Tag the files, or delete them yourself. |
 | Better than the Library's copy | The Library's copy meets your cutoff, or Aurral doesn't list the track as cutoff unmet, so Aurral won't upgrade it. |
 | A quality Aurral can't rank or your profile leaves out | OGG, Opus, ALAC, MP3 under 128 kbps, or a tier your quality profile turns off. |
 | The album tag looks cut off from the Library's album, and nothing confirms it | Tag the album in full, or name the folder after it. |
-| The Library has the song on another album, or with a length more than 10 seconds off | Often a compilation, deluxe edition, live or remastered version: the plugin doesn't treat it as the same recording. |
+| The Library has the song on another album, but not as good, or not the same length or version; or with a length more than 10 seconds off | A better copy, or a live, remixed, or other version: the plugin doesn't treat it as the same recording, or keeps it as better. |
 | The artist is in the Library, the song isn't; not in the Library; no tags | Music Aurral doesn't have. Add it to the Library, or delete it yourself. |
 
 Turn on **Dry run** to see what a run would do without it changing anything. It writes the same lines a run would, each after `Dry run: `, like `Dry run: Deleted usertwo/Album X/01 Song One.mp3 (483 KB): the Library has …`, under `plugin:downloads-cleaner` in Aurral's log. Its summary leaves out the files a run would delete. The one line it can't write is how many files were hard linked or copied into the Library, since only trying tells.

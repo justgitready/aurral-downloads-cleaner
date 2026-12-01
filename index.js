@@ -639,7 +639,7 @@ async function ownedInLibrary(context, reasons) {
   }
   const byAlbum = new Map();
   for (const [relative, reason] of reasons) {
-    if (reason.key !== "owned") continue;
+    if (reason.key !== "owned" && reason.key !== "otherAlbumOwned") continue;
     const list = byAlbum.get(reason.entry.albumId);
     if (list) list.push([relative, reason]);
     else byAlbum.set(reason.entry.albumId, [[relative, reason]]);
@@ -691,7 +691,8 @@ async function explainLeft(context, jobList, using) {
   if (!libraryCopy) return;
   const reasons = await reasonsFor(context, jobList, using);
   if (!reasons.size) return;
-  say(settings, `${summary(reasons)}${settings.debugLog === true ? "" : " Turn on Debug logging to see each folder or file."}`);
+  for (const line of summary(reasons)) say(settings, line);
+  if (settings.debugLog !== true) say(settings, "Turn on Debug logging to see why each folder or file stays.");
   const debug = debugDone(settings);
   for (const line of details(reasons)) debug(line);
 }
