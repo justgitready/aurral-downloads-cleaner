@@ -145,7 +145,7 @@ A scheduled run looks albums up once its own work is done, in the time it has le
 
 Just before deleting, it asks Aurral for the album again, so a file stays if the Library's copy has since gone or got worse. It doesn't delete anything this way when slskd's folder is the Library folder, or inside it. Each one is logged with the reason, like `Deleted usertwo/Album X/01 Song One.mp3 (483 KB): the Library has Artist A - Song One on Album X as flac-standard, better than this mp3-320`.
 
-Only confident matches are deleted: the file is tagged with the same title and artist, or MusicBrainz recording, on the same album, within 10 seconds of the track's length. Aurral has the Library's file, and both qualities are known and in your profile. A file stays if:
+Only confident matches are deleted: the file is tagged with the same title and artist, or MusicBrainz recording, on the same album, within 10 seconds of the track's length. Aurral has the Library's file, and both qualities are known and in your profile. The same album means the same title, ignoring punctuation, case, and anything in brackets, or the same MusicBrainz release. An album tag that's cut off, like `Amazing Day - The Very Best` for `Amazing Day: The Very Best of Bill Sims`, counts when it's at least 15 characters and most of the title, and the file's folder name, its track and disc number, or most of the other files in its folder confirm the album. A file stays if:
 
 - it's better than the Library's file
 - it's also the track of a job that isn't done yet, like a missing track, one Aurral is downloading or holding for review, or one the plugin is using
@@ -175,6 +175,7 @@ The reasons:
 | The Library seems to have them, but tags, album, or length are missing | Tag the files, or delete them yourself. |
 | Better than the Library's copy | The Library's copy meets your cutoff, or Aurral doesn't list the track as cutoff unmet, so Aurral won't upgrade it. |
 | A quality Aurral can't rank or your profile leaves out | OGG, Opus, ALAC, MP3 under 128 kbps, or a tier your quality profile turns off. |
+| The album tag looks cut off from the Library's album, and nothing confirms it | Tag the album in full, or name the folder after it. |
 | The Library has the song on another album, or with a length more than 10 seconds off | Often a compilation, deluxe edition, live or remastered version: the plugin doesn't treat it as the same recording. |
 | The artist is in the Library, the song isn't; not in the Library; no tags | Music Aurral doesn't have. Add it to the Library, or delete it yourself. |
 
