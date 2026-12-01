@@ -101,7 +101,7 @@ The plugin reads each file's tags once, about 700 files a second, and keeps what
 
 Each run, it:
 
-1. Matches the folder's files to Aurral's tracks by title and artist, or MusicBrainz recording, on the same album and within 10 seconds of the track's length. Files without tags are matched by their names, like `Artist - Album (2020)/01 - Song.flac`.
+1. Matches the folder's files to Aurral's tracks by title and artist, or MusicBrainz recording, on the same album and within 10 seconds of the track's length. Files without tags are matched by their names, like `Artist - Album (2020)/01 - Song.flac`. A live recording never fills a studio album's track, or the other way round: a file counts as live when its album tag, or its folder's name, says Live, Alive, Unplugged, In Concert, Concert, On Stage, or Bootleg, like `(2007) Greatest Hits Live`, even with no album tag.
    - **Missing**: Library tracks that failed to download or are still waiting.
    - **Cutoff unmet**: Library tracks below your quality profile's cutoff, matched only to files your profile ranks higher than the track's current file. A track whose current quality Aurral couldn't read is left alone, since no file can be shown to be better.
 2. Pauses Aurral's downloads, so nothing changes while it works, and checks that each track is still missing or cutoff-unmet.
