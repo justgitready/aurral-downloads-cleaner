@@ -139,9 +139,11 @@ Each run also removes folders anywhere in slskd's folder that have no audio left
 
 Off at first. Turn it on to delete files in slskd's folder for Library tracks Aurral already has at the same quality or better, like an MP3 of a track the Library has as FLAC, or another copy of the same FLAC. These fill nothing, and they're most of what stays in the folder once the plugin has done its work.
 
-This covers the whole Library, not only the tracks Aurral downloaded: music you had before Aurral, or added to the Library folder yourself, counts too. The plugin reads the Library's tracks through Aurral's API and keeps a compressed copy in its data folder, about 1 MB for 50,000 tracks. Each run asks Aurral for the tracks with files added since it last looked, usually one call, so new music and upgrades count from the next run. Once a week it reads the whole Library again, to drop what was removed and catch files changed in place.
+This covers the whole Library, not only the tracks Aurral downloaded: music you had before Aurral, or added to the Library folder yourself, counts too. The plugin doesn't read the whole Library. It looks up each album in slskd's folder with Aurral's search, by its artist and title, about one call an album, and keeps the answers in its data folder. A Library of 20,000 artists costs no more than one of 200: only the folder's size counts. For an album the Library doesn't have, it looks up the artist too, to tell an artist the Library has from one it doesn't. Each album is looked up again after 30 days, and each run asks Aurral for the tracks with files added since it last looked, usually one call, so new music and upgrades count from the next run.
 
-Aurral sends 100 tracks a call, so reading a big Library takes a while. A scheduled run reads it once its own work is done, in the time it has left, up to 5 minutes, and the next runs carry on where it stopped. A menu run spends at most 30 seconds on it. Each read logs how fast Aurral answered, like `Read the Library's tracks: 30,000 of 50,000 so far, 300 calls to Aurral in 290.4s, 968 ms a call, 103 tracks a second. The next runs read the rest.` Just before deleting, it asks Aurral for the album again, so a file stays if the Library's copy has since gone or got worse. It doesn't delete anything this way when slskd's folder is the Library folder, or inside it. Each one is logged with the reason, like `Deleted usertwo/Album X/01 Song One.mp3 (483 KB): the Library has Artist A - Song One on Album X as flac-standard, better than this mp3-320`.
+A scheduled run looks albums up once its own work is done, in the time it has left, up to 5 minutes, and the next runs carry on. A menu run spends at most 30 seconds on it. Until an album is looked up, its files stay, as "not looked up in the Library yet". Each run logs how fast Aurral answered, like `Looked up 300 albums and 40 artists from slskd's downloads folder in the Library, 341 calls to Aurral in 290.4s, 852 ms a call. 300 of the folder's 1,982 albums are looked up; the next runs look up the other 1,682.`
+
+Just before deleting, it asks Aurral for the album again, so a file stays if the Library's copy has since gone or got worse. It doesn't delete anything this way when slskd's folder is the Library folder, or inside it. Each one is logged with the reason, like `Deleted usertwo/Album X/01 Song One.mp3 (483 KB): the Library has Artist A - Song One on Album X as flac-standard, better than this mp3-320`.
 
 Only confident matches are deleted: the file is tagged with the same title and artist, or MusicBrainz recording, on the same album, within 10 seconds of the track's length. Aurral has the Library's file, and both qualities are known and in your profile. A file stays if:
 
@@ -150,7 +152,7 @@ Only confident matches are deleted: the file is tagged with the same title and a
 - it changed in the last 30 minutes
 - it's untagged, or for music that isn't in your Library
 
-Folders left with no audio go, as with **Delete used files and duplicates**. Turn on **Dry run** first: the log lists what would be deleted, with the reasons.
+Folders left with no audio go, as with **Delete used files and duplicates**. Turn on **Dry run** first: the log lists what a run would delete, with the reasons.
 
 ### Why files stay
 
@@ -167,6 +169,7 @@ The reasons:
 | Reason | What to do |
 |---|---|
 | Changed in the last 30 minutes, handed to Aurral, or the track of a download Aurral hasn't finished | Nothing: a later run looks again. |
+| Not looked up in the Library yet | Nothing: the next runs look its album up. |
 | Fill missing or cutoff-unmet tracks | A later run places them, unless Aurral turned them down. |
 | The Library has them as good or better | Turn on **Delete files the Library already has**. |
 | The Library seems to have them, but tags, album, or length are missing | Tag the files, or delete them yourself. |
@@ -175,7 +178,7 @@ The reasons:
 | The Library has the song on another album, or with a length more than 10 seconds off | Often a compilation, deluxe edition, live or remastered version: the plugin doesn't treat it as the same recording. |
 | The artist is in the Library, the song isn't; not in the Library; no tags | Music Aurral doesn't have. Add it to the Library, or delete it yourself. |
 
-Turn on **Dry run** to see which files would fill which tracks. It logs them under `plugin:downloads-cleaner` in Aurral's log and changes nothing.
+Turn on **Dry run** to see what a run would do without it changing anything. It writes the same lines a run would, each after `Dry run: `, like `Dry run: Deleted usertwo/Album X/01 Song One.mp3 (483 KB): the Library has …`, under `plugin:downloads-cleaner` in Aurral's log. Its summary leaves out the files a run would delete. The one line it can't write is how many files were hard linked or copied into the Library, since only trying tells.
 
 To update, select **Update** on the plugin's page. Aurral downloads the latest release again.
 

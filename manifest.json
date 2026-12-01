@@ -46,7 +46,7 @@
       "key": "dryRun",
       "label": "Dry run",
       "type": "boolean",
-      "help": "Logs which files would fill which tracks, under plugin:downloads-cleaner in Aurral's log, without changing anything."
+      "help": "Logs what a run would do, the same lines each after \"Dry run: \", under plugin:downloads-cleaner in Aurral's log, without changing anything."
     },
     {
       "key": "debugLog",

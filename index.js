@@ -5,8 +5,8 @@ import { aurral, usage } from "./lib/aurral.js";
 import { clean, dropRedundant, sweep } from "./lib/clean.js";
 import { findSlskdFolder } from "./lib/folder.js";
 import { bestTier, details, explainAll, summary } from "./lib/explain.js";
-import { albumNow, library } from "./lib/library.js";
-import { acceptable, candidates, lookupOf, profileOf, rank } from "./lib/match.js";
+import { albumNow, lookUp } from "./lib/library.js";
+import { acceptable, candidates, comparableTier, lookupOf, noBetter, profileOf, qualityName, rank } from "./lib/match.js";
 import {
   backupOf,
   dropBackup,
@@ -44,9 +44,10 @@ const DEFAULT_MINUTES = 60;
 const MAX_MINUTES = 24 * 60;
 const DUE_SLACK_MS = 2 * 60_000;
 const LAST_RUN_FILE = "last-run.json";
-// A scheduled run reads the Library's tracks in the time it has left once its
-// other work is done, up to LIBRARY_MAX_MS, keeping LIBRARY_MARGIN_MS for what
-// follows. A menu run, which someone waits on, spends at most LIBRARY_MENU_MS.
+// A scheduled run looks up the albums in slskd's folder in the Library in the
+// time it has left once its other work is done, up to LIBRARY_MAX_MS, keeping
+// LIBRARY_MARGIN_MS for what follows. A menu run, which someone waits on,
+// spends at most LIBRARY_MENU_MS.
 const LIBRARY_MAX_MS = 5 * 60_000;
 const LIBRARY_MARGIN_MS = 60_000;
 const LIBRARY_MENU_MS = 30_000;
@@ -57,6 +58,15 @@ const MAX_VERIFY_ALBUMS = 300;
 // level, so they're info lines that start with "Debug:".
 const debugOf = (settings) =>
   settings.debugLog === true ? (...args) => console.log("Debug:", ...args) : () => {};
+// A debug line about what a run did, after "Dry run: " when it only would have.
+const debugDone = (settings) => {
+  const debug = debugOf(settings);
+  return (message) => debug(settings.dryRun === true ? `Dry run: ${message}` : message);
+};
+
+// A run with Dry run on writes the lines a run without it would, each after
+// "Dry run: ", and changes nothing.
+const say = (settings, message) => console.log(settings.dryRun === true ? `Dry run: ${message}` : message);
 
 // The run interval in minutes. Aurral saves settings without asking the
 // plugin, so a value off the 15-minute steps is turned down here, where every
@@ -401,6 +411,7 @@ async function tidy(context, jobList = null) {
       profile,
       keep,
       dryRun: settings.dryRun === true,
+      gone: context.gone,
     });
     if (waiting && Date.now() - entry.at < GIVE_UP_MS) left.push(entry);
   }
@@ -429,12 +440,12 @@ function redundantFiles({ profile }, jobList, files, exclude) {
     if (!ranked(job.qualityTier) || !job.durationMs) continue;
     for (const { relative, file } of candidates(lookup, job, null)) {
       if (doomed.has(relative) || open.has(relative) || exclude.has(relative)) continue;
-      if (!file.tagged || !file.album || !file.durationMs || !ranked(file.tier)) continue;
-      if (rank(profile, file.tier) < rank(profile, job.qualityTier)) continue;
-      const same = file.tier === job.qualityTier;
+      if (!file.tagged || !file.album || !file.durationMs) continue;
+      if (!noBetter(profile, file, job.qualityTier, relative)) continue;
+      const same = comparableTier(file) === job.qualityTier;
       doomed.set(relative, {
         relative,
-        why: `the Library has ${describe(job)} on ${job.albumName} as ${job.qualityTier}, ${same ? "the same quality" : `better than this ${file.tier}`}`,
+        why: `the Library has ${describe(job)} on ${job.albumName} as ${job.qualityTier}, ${same ? "the same quality" : `better than this ${qualityName(file, relative)}`}`,
       });
     }
   }
@@ -506,8 +517,8 @@ async function ownedInLibrary(context, reasons) {
       const file = context.files[relative];
       const current = now.find((entry) => entry.id === reason.entry.id);
       const tier = current && bestTier(profile, current.tiers);
-      if (!tier || rank(profile, file.tier) < rank(profile, tier)) {
-        debug(`Kept ${relative}: the Library no longer has ${reason.entry.artist} - ${reason.entry.title} at ${reason.tier} or better`);
+      if (!noBetter(profile, file, tier, relative)) {
+        debugDone(settings)(`Kept ${relative}: the Library no longer has ${reason.entry.artist} - ${reason.entry.title} at ${reason.tier} or better`);
         continue;
       }
       doomed.push({ relative, why: reason.why });
@@ -519,30 +530,25 @@ async function ownedInLibrary(context, reasons) {
 // What each file stays for, from the plugin's copy of the Library.
 async function reasonsFor(context, jobList, using) {
   const { dataFolder, root, settings, profile, libraryCopy } = context;
-  if (!libraryCopy?.entries) return null;
-  const files = await indexed(dataFolder, root);
+  if (!libraryCopy) return null;
+  // With Dry run on, the files a run without it would have deleted aren't left.
+  const files = Object.fromEntries(
+    Object.entries(await indexed(dataFolder, root)).filter(([relative]) => !context.gone.has(path.join(root, relative))),
+  );
   context.files = files;
   const sets = busyFiles(context, jobList, files, using);
-  return explainAll(files, { entries: libraryCopy.entries, profile, sets, settings, now: Date.now() });
+  return explainAll(files, { entries: libraryCopy.entries, pending: libraryCopy.pending, profile, sets, settings, now: Date.now() });
 }
 
 // Logs why the files left in the folder stay: the count for each reason, and
 // with Debug logging, each folder or file.
 async function explainLeft(context, jobList, using) {
   const { settings, libraryCopy } = context;
-  if (!libraryCopy?.entries) {
-    const { progress } = libraryCopy ?? {};
-    console.log(
-      progress
-        ? `Reading the Library to compare it with slskd's downloads folder: ${progress.read.toLocaleString("en-US")} of ${(progress.total ?? 0).toLocaleString("en-US")} tracks so far; the next runs finish it and say why the files left stay`
-        : "Couldn't read the Library, so this run doesn't say why the files left in slskd's downloads folder stay",
-    );
-    return;
-  }
+  if (!libraryCopy) return;
   const reasons = await reasonsFor(context, jobList, using);
   if (!reasons.size) return;
-  console.log(`${summary(reasons)}${settings.debugLog === true ? "" : " Turn on Debug logging to see each folder or file."}`);
-  const debug = debugOf(settings);
+  say(settings, `${summary(reasons)}${settings.debugLog === true ? "" : " Turn on Debug logging to see each folder or file."}`);
+  const debug = debugDone(settings);
   for (const line of details(reasons)) debug(line);
 }
 
@@ -559,20 +565,17 @@ async function dropOwned(context, jobList, exclude = new Set()) {
     : [];
   const doomed = [...fromJobs, ...fromLibrary];
   if (!doomed.length) return;
-  const dropped = await dropRedundant({ root, dataFolder, doomed, dryRun: settings.dryRun === true });
-  if (settings.dryRun === true)
-    console.log(`Dry run: would delete ${plural(dropped, "file")} the Library already has at the same quality or better`);
+  await dropRedundant({ root, dataFolder, doomed, dryRun: settings.dryRun === true, gone: context.gone });
 }
 
-async function sweepFolders({ settings, root }, timeLeft) {
+async function sweepFolders({ settings, root, gone }, timeLeft) {
   if (settings.clean !== true) return;
   const { removed, complete } = await sweep(root, Math.min(SWEEP_MS, timeLeft - 10_000), {
     dryRun: settings.dryRun === true,
+    gone,
   });
   if (removed || !complete)
-    console.log(
-      `Removed ${removed} folders with no audio left in slskd's downloads${complete ? "" : "; the next run looks at the rest"}`,
-    );
+    say(settings, `Removed ${removed} folders with no audio left in slskd's downloads${complete ? "" : "; the next run looks at the rest"}`);
 }
 
 // The Library album of each cutoff-unmet track, so a scan reads only the
@@ -635,7 +638,10 @@ async function run(input, scope) {
       deadline: started + (menu ? MENU_RUN_MS : SCHEDULED_RUN_MS),
       menu,
     });
-    result.files = Object.keys(await indexed(input.dataFolder, result.root)).length;
+    // With Dry run on, the files a run without it would have deleted don't count as left.
+    result.files = Object.keys(await indexed(input.dataFolder, result.root)).filter(
+      (relative) => !result.gone?.has(path.join(result.root, relative)),
+    ).length;
     result.next = await nextRunText(input);
     console.log(`${remaining(scope, result)} ${result.next}`);
     return result;
@@ -669,30 +675,31 @@ async function runSteps(
   const { root } = await folderOf(api, settings, appSettings, { writable: settings.clean === true || settings.deleteOwned === true });
   const state = await readState(dataFolder);
   const profile = profileOf(appSettings);
-  const context = { api, state, settings, dataFolder, root, profile, libraryFolder };
+  // What a run with Dry run on would have deleted, so its later steps see the folder as a run without it would.
+  const context = { api, state, settings, dataFolder, root, profile, libraryFolder, gone: new Set() };
+  result.gone = context.gone;
   const left = () => deadline - Date.now();
   // The Library's tracks, read once the run's own work is done, for deleting
   // what the Library has and saying why the files left stay.
   const readLibrary = async () => {
     const budget = Math.max(0, Math.min(menu ? LIBRARY_MENU_MS : LIBRARY_MAX_MS, left() - LIBRARY_MARGIN_MS));
-    const copy = (context.libraryCopy = await library(api.read, dataFolder, budget));
-    mark(`library: ${copy.complete ? `${copy.entries.length} tracks${copy.added ? `, ${copy.added} new` : ""}` : `${copy.progress?.read ?? 0} read`}`);
-    const { speed } = copy;
-    if (speed.calls) {
-      const seconds = (ms) => `${(ms / 1000).toFixed(1)}s`;
-      const rate = `${speed.calls} ${speed.calls === 1 ? "call" : "calls"} to Aurral in ${seconds(speed.ms)}, ${Math.round(speed.ms / speed.calls).toLocaleString("en-US")} ms a call, ${Math.round(speed.tracks / Math.max(speed.ms / 1000, 0.001)).toLocaleString("en-US")} tracks a second`;
-      if (speed.kind === "full")
-        console.log(
-          copy.complete
-            ? `Read all ${copy.entries.length.toLocaleString("en-US")} of the Library's tracks: ${rate}. The plugin reads them in full again in a week, and checks for new ones each run.`
-            : `Read the Library's tracks: ${(copy.progress?.read ?? 0).toLocaleString("en-US")} of ${(copy.progress?.total ?? 0).toLocaleString("en-US")} so far, ${rate}. The next runs read the rest.`,
-        );
-      else (copy.added ? console.log : debugOf(settings))(`Checked the Library for tracks with new files: ${copy.added ?? 0} found, ${rate}`);
+    const files = await indexed(dataFolder, root);
+    const copy = (context.libraryCopy = await lookUp(api.read, dataFolder, files, budget));
+    const { speed, albums } = copy;
+    const counted = (n) => n.toLocaleString("en-US");
+    const rate = ({ calls, ms }) =>
+      `${counted(calls)} ${calls === 1 ? "call" : "calls"} to Aurral in ${(ms / 1000).toFixed(1)}s, ${counted(Math.round(ms / calls))} ms a call`;
+    mark(`library: ${albums.done}/${albums.total} albums looked up`);
+    if (speed.new.calls && copy.added != null)
+      (copy.added ? console.log : debugOf(settings))(`Checked the Library for tracks with new files: ${counted(copy.added)} found, ${rate(speed.new)}`);
+    if (speed.lookups.calls) {
+      const left = albums.total - albums.done;
+      console.log(
+        `Looked up ${counted(speed.lookups.albums)} ${speed.lookups.albums === 1 ? "album" : "albums"}${speed.lookups.artists ? ` and ${counted(speed.lookups.artists)} ${speed.lookups.artists === 1 ? "artist" : "artists"}` : ""} from slskd's downloads folder in the Library, ${rate(speed.lookups)}. ${left ? `${counted(albums.done)} of the folder's ${counted(albums.total)} albums are looked up; the next runs look up the other ${counted(left)}.` : albums.total === 1 ? "The folder's one album is looked up." : `All ${counted(albums.total)} of the folder's albums are looked up.`}`,
+      );
     }
     debugOf(settings)(
-      copy.complete
-        ? `Using the plugin's copy of the Library, read in full at ${new Date(copy.readAt).toISOString()}: ${copy.entries.length} tracks${copy.added == null ? "" : `, ${copy.added} with files added since the last run`}`
-        : `Reading the Library's tracks: ${copy.progress?.read ?? 0} of ${copy.progress?.total ?? "?"} so far${copy.entries ? "; the last complete copy serves until then" : ""}`,
+      `The plugin's Library lookups cover ${counted(albums.done)} of the ${counted(albums.total)} albums in slskd's downloads folder, with ${counted(copy.entries.length)} Library tracks`,
     );
   };
   result.root = root;
@@ -749,13 +756,23 @@ async function runSteps(
   }
   if (settings.dryRun === true) {
     result.dryRun = true;
-    for (const pick of picks) {
+    const pause = settings.keepDownloading !== true && !(await api.worker()).paused;
+    if (pause) say(settings, "Paused Aurral's downloads");
+    for (const pick of picks.slice(0, MAX_PLACED_PER_RUN)) {
       result[pick.kind] += 1;
-      console.log(`Dry run: would use ${pick.source} for ${pick.kind} track ${describe(pick.job)}`);
+      say(settings, `Put ${pick.source} in the Library for ${pick.kind} track ${describe(pick.job)}`);
     }
+    if (picks.length > MAX_PLACED_PER_RUN) say(settings, `Placed ${MAX_PLACED_PER_RUN} files; the next run places the rest`);
+    if (pause) say(settings, "Resumed Aurral's downloads");
     await readLibrary();
     await dropOwned(context, jobList, using);
+    await sweepFolders(context, left());
     await explainLeft(context, jobList, using);
+    // What a run without Dry run would say: the placed tracks wait for Aurral.
+    result.left = picks.length - (result.missing + result.upgrade);
+    result.missingTracks = Math.max(0, result.missingTracks - result.missing);
+    result.upgradeTracks = Math.max(0, result.upgradeTracks - result.upgrade);
+    result.waiting += result.missing + result.upgrade;
     return result;
   }
   const mine = new Set();
@@ -901,13 +918,17 @@ const counted = (number, word) => `${number.toLocaleString("en-US")} ${word}${nu
 // What's left once a run is done: whether any file left in the folder still
 // fills one of Aurral's missing or cutoff-unmet tracks.
 function remaining(scope, result) {
+  const text = remainingText(scope, result);
+  return result.dryRun ? `Dry run: ${text}` : text;
+}
+
+function remainingText(scope, result) {
   const where = scope ? ` of ${scope.name}` : "";
   const tracks = `${counted(result.missingTracks, "missing track")} and ${counted(result.upgradeTracks, "cutoff-unmet track")}${where}`;
   const files = counted(result.files, "audio file");
   const waiting = result.waiting
     ? ` ${counted(result.waiting, "track")} ${result.waiting === 1 ? "has its file" : "have their files"} and ${result.waiting === 1 ? "waits" : "wait"} for Aurral to take ${result.waiting === 1 ? "it" : "them"}.`
     : "";
-  if (result.dryRun) return `Dry run: slskd's downloads folder has ${files}. Aurral has ${tracks}.`;
   if (result.left > 0)
     return `${counted(result.left, "file")} in slskd's downloads folder still ${result.left === 1 ? "fills a track" : "fill tracks"}: the next run places ${result.left === 1 ? "it" : "them"}.${waiting}`;
   if (!result.missingTracks && !result.upgradeTracks)
@@ -926,7 +947,8 @@ function report(scope, result) {
     result.missing && `${plural(result.missing, "missing track")}`,
     result.upgrade && `${plural(result.upgrade, "cutoff-unmet track")}`,
   ].filter(Boolean).join(" and ");
-  if (result.dryRun) return `Dry run: files in slskd's downloads folder would fill ${what} ${where}. See the plugin's log for which.${reading}`;
+  // Aurral takes the files of a run without Dry run, which this one didn't place.
+  if (result.dryRun) return `Dry run: Put files from slskd's downloads folder in the Library for ${what} ${where}.${reading} ${result.next}`;
   if (!what) return `Files in slskd's downloads folder match ${plural(result.matched, "track")} ${where}, but they changed before the plugin could use them. Try again.`;
   const placed = result.missing + result.upgrade;
   return `Put files from slskd's downloads folder in the Library for ${what} ${where}. Aurral has taken ${result.taken} of ${placed}${result.taken < placed ? "; the plugin checks the rest on its next runs" : ""}.${reading} ${result.next}`;
