@@ -684,7 +684,7 @@ async function runSteps(
       if (speed.kind === "full")
         console.log(
           copy.complete
-            ? `Read all ${copy.entries.length.toLocaleString("en-US")} of the Library's tracks: ${rate}. The plugin reads them in full again in a day, and checks for new ones each run.`
+            ? `Read all ${copy.entries.length.toLocaleString("en-US")} of the Library's tracks: ${rate}. The plugin reads them in full again in a week, and checks for new ones each run.`
             : `Read the Library's tracks: ${(copy.progress?.read ?? 0).toLocaleString("en-US")} of ${(copy.progress?.total ?? 0).toLocaleString("en-US")} so far, ${rate}. The next runs read the rest.`,
         );
       else (copy.added ? console.log : debugOf(settings))(`Checked the Library for tracks with new files: ${copy.added ?? 0} found, ${rate}`);
